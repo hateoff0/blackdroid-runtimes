@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: blackdroid application and installed runtime
+    url: https://github.com/hateoff0/blackdroid/issues
+    about: Bugs in the CLI, daemon, desktop, shell or an installed runtime belong in the main repository.

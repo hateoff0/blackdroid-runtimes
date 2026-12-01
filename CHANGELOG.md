@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add `CONTRIBUTING.md`, a patch proposal issue form and a pull request template for
+  external patch proposals.
+
 ## 0.1.0 — 2026-11-26
 
 First runtime release.

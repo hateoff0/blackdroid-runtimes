@@ -1,0 +1,110 @@
+name: Patch proposal
+description: Propose a Waydroid patch for the next runtime patch set
+title: "[patch] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read [CONTRIBUTING.md](https://github.com/hateoff0/blackdroid-runtimes/blob/main/CONTRIBUTING.md)
+        and [docs/patch-policy.md](https://github.com/hateoff0/blackdroid-runtimes/blob/main/docs/patch-policy.md)
+        first. A published `patches/<version>/` set is immutable; a proposal targets the next set.
+
+        This form is for runtime patches. Bugs in the CLI, daemon, desktop or installed runtime
+        belong in the [main repository](https://github.com/hateoff0/blackdroid/issues).
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Bug fix
+        - Feature
+        - Rebase
+        - Test only
+    validations:
+      required: true
+
+  - type: input
+    id: base
+    attributes:
+      label: Base commit
+      description: The full Waydroid commit the patch applies to.
+      placeholder: a33a5c0b31d89d6ce687381104b30aff4dd2d330
+    validations:
+      required: true
+
+  - type: input
+    id: precondition
+    attributes:
+      label: Precondition
+      description: The waydroid-nvidia precondition and version, or "none".
+      placeholder: 0000-wdn-nvidia-integration.patch, waydroid-nvidia 0.2.0
+    validations:
+      required: true
+
+  - type: input
+    id: feature
+    attributes:
+      label: Feature ID and version
+      description: Stable lowercase kebab-case ID. Bump the version only for a runtime contract change.
+      placeholder: instance-cli 1
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and final behavior
+      description: What is wrong today, what should happen instead, and what the patch message should say.
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Files and contracts touched
+      description: Waydroid files, config keys, `patches.json` features and daemon or CLI expectations.
+    validations:
+      required: true
+
+  - type: textarea
+    id: tests
+    attributes:
+      label: Test or live check
+      description: The command or scenario that proves it, the result, and what it ran against. Say what is fixture-only.
+      placeholder: |
+        ./patches/<version>/rebuild.sh
+        tests/patched/...
+    validations:
+      required: true
+
+  - type: input
+    id: tree
+    attributes:
+      label: Resulting tree
+      description: Output of `git rev-parse HEAD^{tree}` after applying the patch to the base and precondition.
+      placeholder: 3e15dde6cc1c20aa19a5fcad58286185dd55d008
+    validations:
+      required: true
+
+  - type: input
+    id: link
+    attributes:
+      label: Patch or branch
+      description: A public `git format-patch` file or branch. Do not attach proprietary payloads.
+      placeholder: https://github.com/...
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Submission checks
+      options:
+        - label: The patch targets a new set; it does not edit a published `patches/<version>/` directory.
+          required: true
+        - label: The change contains no Android images, vendor blobs, NVIDIA binaries or other proprietary files.
+          required: true
+        - label: I can license the change under GPL-3.0-or-later and keep third-party code under its original license.
+          required: true

@@ -92,6 +92,14 @@ The second command writes both families, their deterministic archives and `runti
 The bundle layout, the manifest fields and the hash rules are in
 [`docs/bundle-format.md`](docs/bundle-format.md).
 
+## Contributing
+
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before proposing a patch. A published set is
+immutable; a change targets the next set and goes through the
+[patch proposal form](.github/ISSUE_TEMPLATE/patch-proposal.yml) and the
+[pull request template](.github/PULL_REQUEST_TEMPLATE.md). Do not edit
+`patches/0.1.0/` in place.
+
 The bundles do not contain the patch files. Keeping one source artifact per release avoids
 duplicating the same set in both families and leaves the tested archive hashes untouched.
 

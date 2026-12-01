@@ -71,6 +71,10 @@ To propose one, open an issue or a pull request with:
   it to the current base;
 - the test or live check that proves it, and what it was run against.
 
+The contributor workflow is in [`CONTRIBUTING.md`](../CONTRIBUTING.md); use the
+[patch proposal form](../.github/ISSUE_TEMPLATE/patch-proposal.yml) and the
+[pull request template](../.github/PULL_REQUEST_TEMPLATE.md).
+
 Acceptance is not automatic. A maintainer rebases the patch onto the current base, runs
 `rebuild.sh` and the relevant tests, and records the new tree. The result ships as a new
 set and a new bundle release. A PR never edits an already published set in place.
