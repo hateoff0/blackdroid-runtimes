@@ -76,7 +76,7 @@ The second command generates `patches.json` from `set.toml`, checks the tree aga
 writes both families, their archives and `runtimes.toml`.
 `bundle.toml` pins the marker timestamp and the expected `bundle_sha256`; the build fails if
 the payload does not reproduce it. The full format and verification rules are in
-[`docs/bundle-format.md`](../../docs/bundle-format.md).
+`docs/bundle-format.md` in the repository; that file is not part of this archive.
 
 ## Series
 
