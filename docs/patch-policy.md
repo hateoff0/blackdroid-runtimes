@@ -38,7 +38,8 @@ A set is self-contained:
 | `0000-…patch` | the waydroid-nvidia precondition, a plain diff applied as its own commit before the series |
 | `0001…NNNN-…patch` | `git format-patch` output, applied with `git am -3` in `set.toml` order |
 | `blackdroid-patches-<release>.patch` | the set squashed on top of the precondition commit; apply with `git apply -p1` |
-| `SHA256SUMS` | integrity of every patch-set file, including `set.toml` and the squashed patch |
+| `SHA256SUMS` | integrity of the contract files: the precondition, the series, the squashed patch and `set.toml` |
+| `bundle.toml` | the marker timestamp and expected `bundle_sha256` of the bundles this set produces |
 | `rebuild.sh` | clones, applies and checks both the series and the squashed patch against `tree` |
 
 The precondition and the WDN native-mounts layer are waydroid-nvidia code and stay
@@ -81,17 +82,22 @@ set and a new bundle release. A PR never edits an already published set in place
 2. `cd patches/<version> && sha256sum -c SHA256SUMS`.
 3. `./patches/<version>/rebuild.sh` — the series and the squashed patch must both produce
    the recorded tree.
-4. Build the source assets: `./scripts/build-source.sh <version>`.
-5. Download the bundle assets and `runtimes.toml` into one directory, verify the catalog's
+4. Build and check the bundles:
+   `./patches/<version>/rebuild.sh --tree /tmp/waydroid-<version>` then
+   `./scripts/build-bundle.py --tree /tmp/waydroid-<version> --set patches/<version> --out /tmp/release`.
+   `bundle.toml` must already record the resulting `bundle_sha256` and `installed_at`; the
+   script fails on a mismatch. See [`bundle-format.md`](bundle-format.md).
+5. Build the source assets: `./scripts/build-source.sh <version>`.
+6. Download the bundle assets and `runtimes.toml` into one directory, verify the catalog's
    `archive_sha256`/`bundle_sha256` and build the release sums:
    `./scripts/release-sums.sh <dir>`.
-6. Tag `runtime-<version>`, upload every asset including `SHA256SUMS`, and verify a clean
+7. Tag `runtime-<version>`, upload every asset including `SHA256SUMS`, and verify a clean
    download with `sha256sum -c SHA256SUMS`.
-7. Replace the catalog only when its bundle hashes are unchanged or the new bundle IDs are
+8. Replace the catalog only when its bundle hashes are unchanged or the new bundle IDs are
    intentional. The source assets do not change the catalog.
 
-The CI workflow performs steps 2–4 on every push and checks that the source archive can
-rebuild the same tree.
+The CI workflow performs steps 2–5 on every push and checks that the source archive and the
+bundle archives rebuild reproducibly.
 
 ## Signing
 

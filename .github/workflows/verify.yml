@@ -29,7 +29,7 @@ jobs:
             version=${version%/}
             echo "::group::$version"
             ( cd "$dir" && sha256sum -c SHA256SUMS )
-            "$dir/rebuild.sh"
+            "$dir/rebuild.sh" --tree "$RUNNER_TEMP/tree-$version"
             ./scripts/build-source.sh "$version" "$RUNNER_TEMP/dist"
             ./scripts/build-source.sh "$version" "$RUNNER_TEMP/dist-again" >/dev/null
             cmp "$RUNNER_TEMP/dist/blackdroid-patches-$version.tar.gz" \
@@ -38,6 +38,20 @@ jobs:
             tar -xzf "$RUNNER_TEMP/dist/blackdroid-patches-$version.tar.gz" \
                 -C "$RUNNER_TEMP/unpacked"
             "$RUNNER_TEMP/unpacked/blackdroid-patches-$version/rebuild.sh"
+            ./scripts/build-bundle.py \
+                --tree "$RUNNER_TEMP/tree-$version" \
+                --set "$dir" \
+                --out "$RUNNER_TEMP/release-$version"
+            ./scripts/build-bundle.py \
+                --tree "$RUNNER_TEMP/tree-$version" \
+                --set "$dir" \
+                --out "$RUNNER_TEMP/release-$version-again" >/dev/null
+            for family in mesa nvidia; do
+                cmp "$RUNNER_TEMP/release-$version/blackdroid-$family-$version.tar.gz" \
+                    "$RUNNER_TEMP/release-$version-again/blackdroid-$family-$version.tar.gz"
+            done
+            cmp "$RUNNER_TEMP/release-$version/runtimes.toml" \
+                "$RUNNER_TEMP/release-$version-again/runtimes.toml"
             echo "::endgroup::"
           done
           [ "$found" = 1 ]

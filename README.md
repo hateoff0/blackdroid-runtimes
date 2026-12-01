@@ -81,6 +81,17 @@ checks the tree. It repeats the check with the squashed patch. See
 commands, and [`docs/patch-policy.md`](docs/patch-policy.md) for the immutability rules, the
 meaning of feature IDs and how to propose a patch.
 
+To rebuild the runtime bundles from that tree:
+
+```sh
+./patches/0.1.0/rebuild.sh --tree /tmp/waydroid-0.1.0
+./scripts/build-bundle.py --tree /tmp/waydroid-0.1.0 --set patches/0.1.0 --out /tmp/runtime-release
+```
+
+The second command writes both families, their deterministic archives and `runtimes.toml`.
+The bundle layout, the manifest fields and the hash rules are in
+[`docs/bundle-format.md`](docs/bundle-format.md).
+
 The bundles do not contain the patch files. Keeping one source artifact per release avoids
 duplicating the same set in both families and leaves the tested archive hashes untouched.
 

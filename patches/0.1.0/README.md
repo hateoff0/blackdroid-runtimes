@@ -12,6 +12,7 @@ bundles share this tree; they differ only in the runtime manifest and GPU family
 | Series | `0001` … `0031` (`git format-patch`, applied in `set.toml` order) |
 | Squashed patch | `blackdroid-patches-0.1.0.patch`, on top of the precondition commit |
 | Applied tree | `3e15dde6cc1c20aa19a5fcad58286185dd55d008` |
+| Bundle marker | `bundle.toml`: `installed_at` and `bundle_sha256` of the bundles |
 
 The tree hash is the identity. A bundle that records this tree contains exactly these
 changes, regardless of the release label.
@@ -58,6 +59,24 @@ git write-tree              # 3e15dde6cc1c20aa19a5fcad58286185dd55d008
 
 `set.toml` is the canonical order and the machine-readable contract. Do not apply the
 squashed patch to the stock base: it starts after the precondition commit.
+
+## Build a runtime bundle
+
+From the repository root:
+
+```sh
+./patches/0.1.0/rebuild.sh --tree /tmp/waydroid-0.1.0
+./scripts/build-bundle.py \
+  --tree /tmp/waydroid-0.1.0 \
+  --set patches/0.1.0 \
+  --out /tmp/runtime-release
+```
+
+The second command generates `patches.json` from `set.toml`, checks the tree again, and
+writes both families, their archives and `runtimes.toml`.
+`bundle.toml` pins the marker timestamp and the expected `bundle_sha256`; the build fails if
+the payload does not reproduce it. The full format and verification rules are in
+[`docs/bundle-format.md`](../../docs/bundle-format.md).
 
 ## Series
 
@@ -108,9 +127,9 @@ squashed patch and `set.toml`.
 sha256sum -c SHA256SUMS
 ```
 
-`README.md`, `NOTICE`, `LICENSE` and `rebuild.sh` are documentation and tooling; they are
-not part of the patch-set contract. The release-level `SHA256SUMS` covers the source
-archive itself.
+`README.md`, `NOTICE`, `LICENSE`, `bundle.toml` and `rebuild.sh` are documentation and
+tooling; they are not part of the patch-set contract. The release-level `SHA256SUMS` covers
+the source archive itself.
 
 ## Provenance and license
 
