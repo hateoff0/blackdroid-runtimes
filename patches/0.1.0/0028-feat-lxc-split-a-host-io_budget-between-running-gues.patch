@@ -1,0 +1,176 @@
+From 3d8c688127d7db636683b125818a08ec2d68aed1 Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Sun, 8 Nov 2026 12:25:20 +0500
+Subject: [PATCH 28/31] feat(lxc): split a host io_budget between running
+ guests
+
+A single guest keeps the whole disk: the normal one-instance case pays
+nothing, and a per-instance io_limit still works as before. When two or more
+uncapped guests run, the starting or stopping guest recomputes the running
+set and writes io.max on each through lxc-cgroup: budget / N MiB/s, and max
+again when the count drops back to one. Guests with their own io_limit are
+excluded and keep their cap.
+
+The budget is one key in the base config, [waydroid] io_budget; absent or 0
+disables the split. Live updates need cgroup v2; on v1 the per-instance cap
+remains the only limit.
+
+Feature: io-budget
+---
+ tools/actions/container_manager.py | 115 +++++++++++++++++++++++++++++
+ 1 file changed, 115 insertions(+)
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index 18b5f2f..fad9cda 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -1,6 +1,7 @@
+ # Copyright 2021 Erfan Abdi
+ # SPDX-License-Identifier: GPL-3.0-or-later
+ 
++import configparser
+ import json
+ import logging
+ import os
+@@ -477,6 +478,115 @@ def teardown_data_image(args):
+         _write_clean_state(args, image)
+ 
+ 
++IO_BUDGET_KEY = "io_budget"
++MIB = 1024 * 1024
++
++
++def _cfg_number(path, key):
++    """A positive integer from [waydroid] in ``path``, or None."""
++    parser = configparser.ConfigParser()
++    try:
++        parser.read(path)
++        raw = (parser.get("waydroid", key, fallback="") or "").strip()
++    except (OSError, configparser.Error):
++        return None
++    try:
++        value = int(raw)
++    except ValueError:
++        return None
++    return value if value > 0 else None
++
++
++def _io_device(work):
++    return tools.helpers.lxc._block_device(work)
++
++
++def _io_targets(args):
++    """Running instances that can share the dynamic budget.
++
++    An instance with its own ``io_limit`` keeps that cap and is excluded. Both the base
++    instance and the named ones live under the same root, so the base cfg is the one place
++    that names the budget.
++    """
++    root = tools.config.defaults["base_work"]
++    targets = []
++
++    def add(name, work, container, lxc):
++        cfg = os.path.join(work, "waydroid.cfg")
++        if not os.path.isdir(lxc) or not os.path.isfile(cfg):
++            return
++        status = tools.helpers.run.user(
++            args, ["lxc-info", "-P", lxc, "-n", container, "-sH"],
++            check=False, output_return=True).strip()
++        if status != "RUNNING":
++            return
++        targets.append({
++            "name": name,
++            "work": work,
++            "container": container,
++            "lxc": lxc,
++            "limit": _cfg_number(cfg, "io_limit"),
++        })
++
++    add("default", root, "waydroid", os.path.join(root, "lxc"))
++    try:
++        entries = sorted(os.listdir(root))
++    except OSError:
++        entries = []
++    for entry in entries:
++        work = os.path.join(root, entry)
++        if entry == "default" or not os.path.isdir(work):
++            continue
++        add(entry, work, "waydroid-" + entry, os.path.join(work, "lxc"))
++    return targets
++
++
++def _io_plan(targets, budget):
++    """[(target, MiB/s or None)] for the uncapped running instances.
++
++    A lone guest is never throttled; two or more split the budget equally. A previous
++    dynamic cap is cleared with ``None`` when the count drops back to one.
++    """
++    uncapped = [target for target in targets if target["limit"] is None]
++    if budget <= 0 or not uncapped:
++        return []
++    if len(uncapped) == 1:
++        return [(uncapped[0], None)]
++    share = max(1, budget // len(uncapped))
++    return [(target, share) for target in uncapped]
++
++
++def apply_io_budget(args):
++    """Split the host ``io_budget`` between running guests without their own ``io_limit``.
++
++    A single guest stays unlimited, so the normal one-instance case pays nothing. Applying
++    the value live needs cgroup v2; on v1 the per-instance ``io_limit`` still works.
++    """
++    root = tools.config.defaults["base_work"]
++    budget = _cfg_number(os.path.join(root, "waydroid.cfg"), IO_BUDGET_KEY) or 0
++    if budget <= 0:
++        return
++    if not tools.helpers.lxc._cgroup_v2():
++        logging.warning("waydroid.io_budget needs cgroup v2; leaving I/O unlimited")
++        return
++    for target, share in _io_plan(_io_targets(args), budget):
++        device = _io_device(target["work"])
++        if device is None:
++            logging.warning("waydroid.io_budget: %s has no block device; skipping",
++                            target["work"])
++            continue
++        if share is None:
++            value = "rbps=max wbps=max"
++        else:
++            rate = share * MIB
++            value = "rbps={} wbps={}".format(rate, rate)
++        tools.helpers.run.user(
++            args,
++            ["lxc-cgroup", "-P", target["lxc"], "-n", target["container"],
++             "io.max", "{}:{} {}".format(device[0], device[1], value)],
++            check=False)
++
++
+ def do_start(args, session):
+     if not actions.initializer.is_initialized(args):
+         raise RuntimeError("Waydroid is not initialized")
+@@ -550,6 +660,7 @@ def do_start(args, session):
+     helpers.protocol.set_aidl_version(args)
+ 
+     helpers.lxc.start(args)
++    apply_io_budget(args)
+     services.hardware_manager.start(args)
+ 
+     args.session = session
+@@ -568,6 +679,9 @@ def stop(args, quit_session=True):
+             while helpers.lxc.status(args) != "STOPPED":
+                 pass
+ 
++        # The stopped guest no longer counts, so the survivors may take a larger share.
++        apply_io_budget(args)
++
+         # Networking
+         command = [tools.config.tools_src +
+                    "/data/scripts/waydroid-net.sh", "stop"]
+@@ -619,6 +733,7 @@ def restart(args):
+         helpers.lxc.start(args)
+     else:
+         logging.error("WayDroid container is {}".format(status))
++    apply_io_budget(args)
+ 
+ def freeze(args):
+     status = helpers.lxc.status(args)

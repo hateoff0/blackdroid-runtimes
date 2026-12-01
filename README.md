@@ -1,7 +1,8 @@
 # blackdroid runtimes
 
-Hash-verified Waydroid runtime bundles for [blackdroid](https://github.com/hateoff0/blackdroid).
-Each release carries the `mesa` and `nvidia` families for one version.
+Hash-verified Waydroid runtime bundles and the source patches behind them for
+[blackdroid](https://github.com/hateoff0/blackdroid). Each release carries the `mesa` and
+`nvidia` families for one Waydroid version.
 
 ## Install from the catalog
 
@@ -27,16 +28,21 @@ bdroid runtime list --base-url https://github.com/hateoff0/blackdroid-runtimes/r
 ## Release assets
 
 Tags use `runtime-<version>`; package releases in the main repository use `v<version>`, so the
-two never collide.
+two never collide. Every release has these assets:
 
 | Asset | Contains |
 |---|---|
 | `blackdroid-mesa-<version>.tar.gz` | stock Waydroid tree + the blackdroid patch set, Mesa modes |
 | `blackdroid-nvidia-<version>.tar.gz` | waydroid-nvidia tree + the blackdroid patch set, NVIDIA modes |
+| `blackdroid-patches-<version>.tar.gz` | the source patch set: precondition, ordered series, squashed patch, `set.toml`, rebuild script and documentation |
+| `blackdroid-patches-<version>.patch` | the squashed patch alone, for reviewing or applying the whole series |
 | `runtimes.toml` | catalog read by `bdroid runtime list/download` |
-| `SHA256SUMS` | SHA-256 of both archives |
+| `SHA256SUMS` | SHA-256 of every asset in the release |
 
-Verify a download by hand:
+The source assets are informative and reproducible; they are not needed to install a bundle.
+The bundles remain the tested runtime artifacts.
+
+## Verify a download
 
 ```sh
 sha256sum -c SHA256SUMS
@@ -47,14 +53,52 @@ The catalog records `archive_sha256` for the archive and `bundle_sha256` for the
 not signed: transport is HTTPS and integrity is SHA-256. Point `--base-url` at your own mirror
 if you do not want to trust this repository.
 
-## What is inside
+Inside a source archive, `sha256sum -c SHA256SUMS` checks the patch-set files themselves.
+
+## Source and patches
+
+The patch set for the current release is in
+[`patches/0.1.0/`](patches/0.1.0/):
+
+| | |
+|---|---|
+| Set | `blackdroid-patches-0.1.0` |
+| Waydroid | 1.6.3 |
+| Base | `a33a5c0b31d89d6ce687381104b30aff4dd2d330` |
+| Precondition | waydroid-nvidia 0.2.0 integration patch |
+| Series | 31 patches in `set.toml` order |
+| Tree | `3e15dde6cc1c20aa19a5fcad58286185dd55d008` |
+
+Both bundles are built from that tree. Rebuild and check it from the set directory:
+
+```sh
+./patches/0.1.0/rebuild.sh
+```
+
+The script clones Waydroid at the recorded base, applies the precondition and the series, and
+checks the tree. It repeats the check with the squashed patch. See
+[`patches/0.1.0/README.md`](patches/0.1.0/README.md) for the feature table and the manual
+commands, and [`docs/patch-policy.md`](docs/patch-policy.md) for the immutability rules, the
+meaning of feature IDs and how to propose a patch.
+
+The bundles do not contain the patch files. Keeping one source artifact per release avoids
+duplicating the same set in both families and leaves the tested archive hashes untouched.
+
+## What is inside a bundle
 
 An archive is the patched Waydroid source tree: `waydroid/`, `runtime.toml`, `SHA256SUMS`, and
 `waydroid/patches.json`. It is GPL-3.0-or-later. No Android images, NVIDIA driver binaries, or
 `libndk`/`libhoudini` blobs are included; blackdroid downloads those separately from their own
 sources. Archives contain no user data.
 
+## Versioning
+
+A published patch set and its bundles are immutable. A new Waydroid or waydroid-nvidia base, a
+new tree, or a materially different patch presentation gets a new `runtime-<version>` release
+and a new set directory. Fixes fold into the patch they correct during curation; published
+sets are not edited in place.
+
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE). The bundled Waydroid source keeps its own copyright
-and license notices.
+GPL-3.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The bundled Waydroid source
+keeps its own copyright and license notices; the waydroid-nvidia layers keep theirs.

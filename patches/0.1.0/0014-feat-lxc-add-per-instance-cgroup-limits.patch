@@ -1,0 +1,85 @@
+From e101294378f5f340ad14becd19c6c649ad062fd8 Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Thu, 5 Nov 2026 19:29:08 +0500
+Subject: [PATCH 14/31] feat(lxc): add per-instance cgroup limits
+
+[waydroid] memory_limit (MiB), cpu_limit (cores) and pids_limit (threads)
+become memory.max, cpu.max and pids.max in the generated container config,
+with the cgroup v1 keys on older hosts. An absent key leaves the resource
+unlimited; a non-positive or non-integer value refuses the config instead of
+silently dropping the cap.
+
+set_lxc_config runs from init and `upgrade -o`, so the caps follow the
+config. This is the per-guest hardware budget a farm needs: one guest cannot
+exhaust the host and take the others with it.
+
+Feature: cgroup-limits
+---
+ tools/helpers/lxc.py | 54 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 54 insertions(+)
+
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index 0002579..8574f6d 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -308,6 +308,60 @@ def set_lxc_config(args):
+     # Create empty file
+     Path(os.path.join(lxc_path, "config_session")).touch()
+ 
++    limits = _cgroup_limits(args)
++    if limits:
++        # The config was rebuilt from the templates above, so this never duplicates a key.
++        with open(os.path.join(lxc_path, "config"), "a") as f:
++            f.writelines(line + "\n" for line in limits)
++
++
++def _cgroup_limits(args):
++    """Per-instance cgroup limits from waydroid.cfg [waydroid].
++
++    memory_limit is MiB, cpu_limit is cores, pids_limit is a process/thread cap; an absent or
++    empty key leaves that resource unlimited. LXC 7 here uses cgroup v2; the v1 keys remain
++    for older hosts. A value that is not a positive integer refuses the config instead of
++    silently dropping the cap.
++    """
++    cfg = tools.config.load(args)
++
++    def number(key):
++        raw = (cfg["waydroid"].get(key) or "").strip()
++        if not raw:
++            return None
++        try:
++            value = int(raw)
++        except ValueError:
++            value = 0
++        if value <= 0:
++            raise ValueError("waydroid.{} must be a positive integer, got {!r}".format(key, raw))
++        return value
++
++    memory = number("memory_limit")
++    cpus = number("cpu_limit")
++    pids = number("pids_limit")
++    if not any((memory, cpus, pids)):
++        return []
++    v2 = os.path.exists("/sys/fs/cgroup/cgroup.controllers")
++    lines = []
++    if v2:
++        if memory:
++            lines.append("lxc.cgroup2.memory.max = {}".format(memory * 1024 * 1024))
++        if cpus:
++            lines.append("lxc.cgroup2.cpu.max = {} 100000".format(cpus * 100000))
++        if pids:
++            lines.append("lxc.cgroup2.pids.max = {}".format(pids))
++    else:
++        if memory:
++            lines.append("lxc.cgroup.memory.limit_in_bytes = {}".format(memory * 1024 * 1024))
++        if cpus:
++            lines.append("lxc.cgroup.cpu.cfs_period_us = 100000")
++            lines.append("lxc.cgroup.cpu.cfs_quota_us = {}".format(cpus * 100000))
++        if pids:
++            lines.append("lxc.cgroup.pids.max = {}".format(pids))
++    return lines
++
++
+ def generate_session_lxc_config(args, session):
+     nodes = []
+     def make_entry(src, dist=None, mnt_type="none", options="rbind,create=file 0 0"):

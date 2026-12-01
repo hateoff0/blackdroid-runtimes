@@ -1,0 +1,233 @@
+From db4bbd6c3003c0c4e50ff6fa5933cb17c0ac2804 Mon Sep 17 00:00:00 2001
+From: hateoff0 <vasilhayatoff@gmail.com>
+Date: Tue, 20 Oct 2026 21:52:44 +0500
+Subject: [PATCH 04/31] feat(instance): give each instance its own session bus
+ and binder domains
+
+The session bus name and every binderfs domain carry the instance suffix,
+and each instance mounts its own binderfs. The probe allocates all suffixed
+domains, allocates only the classes that are missing after a binderfs
+remount, and start drops stale binderfs state before mounting a new set, so
+a recreate or crash cannot hide the freshly allocated nodes behind an old
+mount.
+
+Feature: instance-binder
+Co-authored-by: bdh <bdh@localhost>
+---
+ tools/actions/container_manager.py |  1 +
+ tools/actions/session_manager.py   |  2 +-
+ tools/helpers/drivers.py           | 92 +++++++++++++++++++++++-------
+ tools/helpers/ipc.py               |  5 +-
+ 4 files changed, 75 insertions(+), 25 deletions(-)
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index 90a8654..773cc0a 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -139,6 +139,7 @@ def prepare_drivers_once(args):
+     # Load binder and ashmem drivers
+     cfg = tools.config.load(args)
+     if cfg["waydroid"]["vendor_type"] == "MAINLINE":
++        helpers.drivers.cleanup_stale_binderfs(args)
+         if helpers.drivers.probeBinderDriver(args) != 0:
+             logging.error("Failed to load Binder driver")
+         helpers.drivers.probeAshmemDriver(args)
+diff --git a/tools/actions/session_manager.py b/tools/actions/session_manager.py
+index 3e47fa7..b80e2f3 100644
+--- a/tools/actions/session_manager.py
++++ b/tools/actions/session_manager.py
+@@ -39,7 +39,7 @@ def service(args, looper):
+ 
+ def start(args, unlocked_cb=None, background=True):
+     try:
+-        _name = dbus.service.BusName("id.waydro.Session", dbus.SessionBus(), do_not_queue=True)
++        _name = dbus.service.BusName("id.waydro.Session" + tools.config.defaults.get("instance_suffix", ""), dbus.SessionBus(), do_not_queue=True)
+     except dbus.exceptions.NameExistsException:
+         logging.error("Session is already running")
+         if unlocked_cb:
+diff --git a/tools/helpers/drivers.py b/tools/helpers/drivers.py
+index 3045ee5..aba2a07 100644
+--- a/tools/helpers/drivers.py
++++ b/tools/helpers/drivers.py
+@@ -30,6 +30,11 @@ HWBINDER_DRIVERS = [
+     "hwbinder"
+ ]
+ 
++def suffixed(args, base_list):
++    # S1: per-instance binderfs nodes -> per-instance binder domains
++    sfx = tools.config.defaults.get("instance_suffix", "")
++    return [n + sfx for n in base_list]
++
+ 
+ def isBinderfsLoaded(args):
+     with open("/proc/filesystems", "r") as handle:
+@@ -40,6 +45,12 @@ def isBinderfsLoaded(args):
+ 
+     return False
+ 
++def binderfs_mountpoint(args):
++    # S1: per-instance binderfs = per-instance binder domains. A shared
++    # /dev/binderfs stacks: re-allocation hides other instances' nodes.
++    return "/dev/binderfs" + tools.config.defaults.get("instance_suffix", "")
++
++
+ def allocBinderNodes(args, binder_dev_nodes):
+     NRBITS = 8
+     TYPEBITS = 8
+@@ -58,32 +69,64 @@ def allocBinderNodes(args, binder_dev_nodes):
+         return IOC(READ|WRITE, _type, nr, size)
+ 
+     BINDER_CTL_ADD = IOWR(98, 1, 264)
+-    with open('/dev/binderfs/binder-control', 'rb') as f:
++    with open(binderfs_mountpoint(args) + '/binder-control', 'rb') as f:
+         for node in binder_dev_nodes:
+             node_struct = struct.pack('256sII', bytes(node, 'utf-8'), 0, 0)
+             with suppress(FileExistsError):
+                 fcntl.ioctl(f.fileno(), BINDER_CTL_ADD, node_struct)
+ 
++def cleanup_stale_binderfs(args):
++    """Drop a stopped instance's stale binderfs mount and node links.
++
++    A recreate or a crash leaves /dev/binderfs-<name> and the /dev/<node>-<name> links behind;
++    mounting over the old mount hides the freshly allocated nodes and the guest fails with
++    "gbinder: Can't open /dev/binder-<name>: Permission denied". The default instance keeps the
++    stock paths shared with the packaged Waydroid, so it is never touched here.
++    """
++    sfx = tools.config.defaults.get("instance_suffix", "")
++    if not sfx:
++        return
++    try:
++        from tools.helpers import lxc
++        if lxc.status(args) in ("RUNNING", "FROZEN"):
++            return
++    except Exception:
++        pass
++    cleaned = []
++    mp = binderfs_mountpoint(args)
++    if os.path.ismount(mp):
++        tools.helpers.run.user(args, ["umount", "-l", mp], check=False)
++        cleaned.append(mp)
++    for base in BINDER_DRIVERS + VNDBINDER_DRIVERS + HWBINDER_DRIVERS:
++        link = "/dev/" + base + sfx
++        if os.path.islink(link):
++            with suppress(OSError):
++                os.unlink(link)
++                cleaned.append(link)
++    if cleaned:
++        logging.info("Removed stale binder state: " + ", ".join(cleaned))
++
++
+ def probeBinderDriver(args):
+     binder_dev_nodes = []
+     has_binder = False
+     has_vndbinder = False
+     has_hwbinder = False
+-    for node in BINDER_DRIVERS:
++    for node in suffixed(args, BINDER_DRIVERS):
+         if os.path.exists("/dev/" + node):
+             has_binder = True
+-    if not has_binder:
+-        binder_dev_nodes.append(BINDER_DRIVERS[0])
+-    for node in VNDBINDER_DRIVERS:
++    for node in suffixed(args, VNDBINDER_DRIVERS):
+         if os.path.exists("/dev/" + node):
+             has_vndbinder = True
+-    if not has_vndbinder:
+-        binder_dev_nodes.append(VNDBINDER_DRIVERS[0])
+-    for node in HWBINDER_DRIVERS:
++    for node in suffixed(args, HWBINDER_DRIVERS):
+         if os.path.exists("/dev/" + node):
+             has_hwbinder = True
++    if not has_binder:
++        binder_dev_nodes.extend(suffixed(args, BINDER_DRIVERS))
++    if not has_vndbinder:
++        binder_dev_nodes.extend(suffixed(args, VNDBINDER_DRIVERS))
+     if not has_hwbinder:
+-        binder_dev_nodes.append(HWBINDER_DRIVERS[0])
++        binder_dev_nodes.extend(suffixed(args, HWBINDER_DRIVERS))
+ 
+     if len(binder_dev_nodes) > 0:
+         if not isBinderfsLoaded(args):
+@@ -96,15 +139,16 @@ def probeBinderDriver(args):
+                 logging.error(output.strip())
+ 
+         if isBinderfsLoaded(args):
+-            command = ["mkdir", "-p", "/dev/binderfs"]
+-            tools.helpers.run.user(args, command, check=False)
+-            command = ["mount", "-t", "binder", "binder", "/dev/binderfs"]
++            mp = binderfs_mountpoint(args)
++            command = ["mkdir", "-p", mp]
+             tools.helpers.run.user(args, command, check=False)
++            if not os.path.ismount(mp):
++                command = ["mount", "-t", "binder", "binder", mp]
++                tools.helpers.run.user(args, command, check=False)
+             allocBinderNodes(args, binder_dev_nodes)
+-            command = ["ln", "-s"]
+-            command.extend(glob.glob("/dev/binderfs/*"))
+-            command.append("/dev/")
+-            tools.helpers.run.user(args, command, check=False)
++            for node in binder_dev_nodes:
++                command = ["ln", "-sf", mp + "/" + node, "/dev/" + node]
++                tools.helpers.run.user(args, command, check=False)
+ 
+     return 0
+ 
+@@ -124,21 +168,21 @@ def setupBinderNodes(args):
+     has_hwbinder = False
+     if args.vendor_type == "MAINLINE":
+         probeBinderDriver(args)
+-        for node in BINDER_DRIVERS:
++        for node in suffixed(args, BINDER_DRIVERS):
+             if os.path.exists("/dev/" + node):
+                 has_binder = True
+                 args.BINDER_DRIVER = node
+         if not has_binder:
+             raise OSError('Binder node "binder" for waydroid not found')
+ 
+-        for node in VNDBINDER_DRIVERS:
++        for node in suffixed(args, VNDBINDER_DRIVERS):
+             if os.path.exists("/dev/" + node):
+                 has_vndbinder = True
+                 args.VNDBINDER_DRIVER = node
+         if not has_vndbinder:
+             raise OSError('Binder node "vndbinder" for waydroid not found')
+ 
+-        for node in HWBINDER_DRIVERS:
++        for node in suffixed(args, HWBINDER_DRIVERS):
+             if os.path.exists("/dev/" + node):
+                 has_hwbinder = True
+                 args.HWBINDER_DRIVER = node
+@@ -168,9 +212,13 @@ def setupBinderNodes(args):
+ 
+ def loadBinderNodes(args):
+     cfg = tools.config.load(args)
+-    args.BINDER_DRIVER = cfg["waydroid"]["binder"]
+-    args.VNDBINDER_DRIVER = cfg["waydroid"]["vndbinder"]
+-    args.HWBINDER_DRIVER = cfg["waydroid"]["hwbinder"]
++    sfx = tools.config.defaults.get("instance_suffix", "")
++    def node(name):
++        # instance cfg is copied from default init; bind suffixed nodes
++        return name + sfx if sfx and not name.endswith(sfx) else name
++    args.BINDER_DRIVER = node(cfg["waydroid"]["binder"])
++    args.VNDBINDER_DRIVER = node(cfg["waydroid"]["vndbinder"])
++    args.HWBINDER_DRIVER = node(cfg["waydroid"]["hwbinder"])
+     # These might not be in cfg on package upgrade
+     args.BINDER_PROTOCOL = cfg["waydroid"].get("binder_protocol")
+     args.SERVICE_MANAGER_PROTOCOL = cfg["waydroid"].get("service_manager_protocol")
+diff --git a/tools/helpers/ipc.py b/tools/helpers/ipc.py
+index d5f42c0..6f442d1 100644
+--- a/tools/helpers/ipc.py
++++ b/tools/helpers/ipc.py
+@@ -4,9 +4,10 @@
+ # Currently implemented as FIFO
+ import os
+ import dbus
++import tools.config
+ 
+ def DBusContainerService(object_path="/ContainerManager", intf="id.waydro.ContainerManager"):
+-    return dbus.Interface(dbus.SystemBus().get_object("id.waydro.Container", object_path), intf)
++    return dbus.Interface(dbus.SystemBus().get_object("id.waydro.Container" + tools.config.defaults.get("instance_suffix", ""), object_path), intf)
+ 
+ def DBusSessionService(object_path="/SessionManager", intf="id.waydro.SessionManager"):
+-    return dbus.Interface(dbus.SessionBus().get_object("id.waydro.Session", object_path), intf)
++    return dbus.Interface(dbus.SessionBus().get_object("id.waydro.Session" + tools.config.defaults.get("instance_suffix", ""), object_path), intf)

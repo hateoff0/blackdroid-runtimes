@@ -1,0 +1,91 @@
+From 89ed30887419caf49d191b9240c90b120e540c5b Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Thu, 5 Nov 2026 20:30:24 +0500
+Subject: [PATCH 19/31] feat(images): serialise image writes across Waydroid
+ roots
+
+A base init or upgrade extracts system.img and vendor.img while a named init
+or upgrade reads the same pair; two writers (or a writer and a reader) can
+rewrite an image under a running guest. image_lock takes a host-wide flock
+under /run (WAYDROID_IMAGE_LOCK overrides) around get and replace; a blocked
+waiter logs once and then blocks. The carried instance-images check covers
+serialisation.
+
+Feature: image-lock
+---
+ tools/helpers/images.py | 41 ++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/tools/helpers/images.py b/tools/helpers/images.py
+index 65c145c..9247198 100644
+--- a/tools/helpers/images.py
++++ b/tools/helpers/images.py
+@@ -1,5 +1,6 @@
+ # Copyright 2021 Erfan Abdi
+ # SPDX-License-Identifier: GPL-3.0-or-later
++import fcntl
+ import logging
+ import zipfile
+ import json
+@@ -7,7 +8,7 @@ import hashlib
+ import shutil
+ import os
+ import tools.config
+-from contextlib import suppress
++from contextlib import contextmanager, suppress
+ from tools import helpers
+ from shutil import which
+ 
+@@ -53,7 +54,40 @@ def inherit_ota(waydroid, base_cfg=BASE_CFG_PATH):
+     return got
+ 
+ 
++@contextmanager
++def image_lock(args):
++    """Serialise image writes across every Waydroid root on this host.
++
++    A base init/upgrade extracts system.img/vendor.img, while a named init/upgrade reads the
++    same pair. The lock lives under /run so two roots (for example /var/lib/waydroid and
++    /var/lib/bdroid) share it; a blocked waiter logs once instead of failing.
++    """
++    path = os.environ.get("WAYDROID_IMAGE_LOCK", "/run/waydroid-images.lock")
++    try:
++        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
++    except OSError:
++        work = getattr(args, "work", None) or tools.config.defaults.get("work", "/tmp")
++        os.makedirs(work, exist_ok=True)
++        path = os.path.join(work, ".images.lock")
++        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
++    try:
++        try:
++            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        except BlockingIOError:
++            logging.info("Waiting for the image lock %s (another init/upgrade is writing images)", path)
++            fcntl.flock(fd, fcntl.LOCK_EX)
++        yield
++    finally:
++        fcntl.flock(fd, fcntl.LOCK_UN)
++        os.close(fd)
++
++
+ def get(args):
++    with image_lock(args):
++        return _get(args)
++
++
++def _get(args):
+     cfg = tools.config.load(args)
+     system_ota = cfg["waydroid"]["system_ota"]
+     system_request = helpers.http.retrieve(system_ota)
+@@ -128,6 +162,11 @@ def validate(args, channel, f):
+     return False
+ 
+ def replace(args, system_zip, system_time, vendor_zip, vendor_time):
++    with image_lock(args):
++        return _replace(args, system_zip, system_time, vendor_zip, vendor_time)
++
++
++def _replace(args, system_zip, system_time, vendor_zip, vendor_time):
+     cfg = tools.config.load(args)
+     args.images_path = cfg["waydroid"]["images_path"]
+     if os.path.exists(system_zip):

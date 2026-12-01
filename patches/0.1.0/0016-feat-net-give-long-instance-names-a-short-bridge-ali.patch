@@ -1,0 +1,101 @@
+From d2829bd2ac75d6d597005deb0e3721912419fe9f Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Thu, 5 Nov 2026 19:32:12 +0500
+Subject: [PATCH 16/31] feat(net): give long instance names a short bridge
+ alias
+
+The bridge was waydroid- plus the instance name, so any name longer than six
+characters exceeded IFNAMSIZ and the bridge could not come up.
+network_name() keeps the readable name when it fits and otherwise uses a
+stable waydroid-<6 hex> alias. The instance name still selects the
+container, D-Bus name and state paths.
+
+The net script keys the subnet state by WAYDROID_INSTANCE, passed by the
+container manager, so the alias does not change which subnet a long-named
+instance owns.
+
+Feature: bridge-alias
+---
+ data/scripts/waydroid-net.sh       |  4 +++-
+ tools/actions/container_manager.py |  4 ++--
+ tools/config/__init__.py           | 19 ++++++++++++++++++-
+ 3 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/data/scripts/waydroid-net.sh b/data/scripts/waydroid-net.sh
+index f7c734e..1a89f1d 100755
+--- a/data/scripts/waydroid-net.sh
++++ b/data/scripts/waydroid-net.sh
+@@ -18,7 +18,9 @@ case "$vnic" in
+         ;;
+     waydroid-*)
+         varrun="/run/waydroid-lxc-$vnic"
+-        SUBNET=$(sh "$(dirname "$0")/waydroid-net-octet.sh" "${vnic#waydroid-}") || exit 1
++        # A long instance name gets a short bridge alias; the octet state is keyed by the
++        # instance name, which the container manager passes in.
++        SUBNET=$(sh "$(dirname "$0")/waydroid-net-octet.sh" "${WAYDROID_INSTANCE:-${vnic#waydroid-}}") || exit 1
+         # Legacy state files hold a bare third octet (192.168.<octet>.0/24).
+         case "$SUBNET" in
+             *.*) ;;
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index dcc7c97..2226e03 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -166,7 +166,7 @@ def do_start(args, session):
+     command = [tools.config.tools_src +
+                "/data/scripts/waydroid-net.sh", "start"]
+     tools.helpers.run.user(args, command,
+-                           env={"WAYDROID_LXC_CONFIG": tools.config.defaults["lxc"] + "/" + tools.config.defaults["container_name"] + "/config"})
++                           env={"WAYDROID_LXC_CONFIG": tools.config.defaults["lxc"] + "/" + tools.config.defaults["container_name"] + "/config", "WAYDROID_INSTANCE": tools.config.defaults.get("instance", "default")})
+ 
+     # Sensors
+     if which("waydroid-sensord"):
+@@ -240,7 +240,7 @@ def stop(args, quit_session=True):
+         command = [tools.config.tools_src +
+                    "/data/scripts/waydroid-net.sh", "stop"]
+         tools.helpers.run.user(args, command, check=False,
+-                               env={"WAYDROID_LXC_CONFIG": tools.config.defaults["lxc"] + "/" + tools.config.defaults["container_name"] + "/config"})
++                               env={"WAYDROID_LXC_CONFIG": tools.config.defaults["lxc"] + "/" + tools.config.defaults["container_name"] + "/config", "WAYDROID_INSTANCE": tools.config.defaults.get("instance", "default")})
+ 
+         #TODO: remove NFC hacks
+         if which("start"):
+diff --git a/tools/config/__init__.py b/tools/config/__init__.py
+index 789d05d..97dd13b 100644
+--- a/tools/config/__init__.py
++++ b/tools/config/__init__.py
+@@ -1,5 +1,6 @@
+ # Copyright 2021 Oliver Smith
+ # SPDX-License-Identifier: GPL-3.0-or-later
++import hashlib
+ import os
+ import pwd
+ 
+@@ -89,12 +90,28 @@ channels_config_keys = ["system_channel",
+                         "rom_type",
+                         "system_type"]
+ 
++# IFNAMSIZ is 16 bytes with the trailing NUL: an interface name is at most 15 characters.
++IFNAMSIZ = 15
++
++
++def network_name(name="default"):
++    """The bridge for an instance: waydroid0, waydroid-<name> when it fits IFNAMSIZ, else a
++    stable short alias. The long instance name stays for the container, D-Bus and state paths;
++    only the interface name is capped by the kernel."""
++    if name == "default":
++        return "waydroid0"
++    bridge = "waydroid-" + name
++    if len(bridge) <= IFNAMSIZ:
++        return bridge
++    return "waydroid-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:6]
++
++
+ # S1 spike: instance parameterization (stock 1.6.3 is single-instance, plan/09 §3.1)
+ def set_instance(name="default"):
+     defaults["instance"] = name
+     sfx = "" if name == "default" else "-" + name
+     defaults["container_name"] = "waydroid" + sfx
+-    defaults["bridge"] = "waydroid0" if name == "default" else "waydroid" + sfx
++    defaults["bridge"] = network_name(name)
+     defaults["instance_suffix"] = sfx
+     if name != "default":
+         defaults["work"] = WORK_ROOT + "/" + name

@@ -1,0 +1,254 @@
+From 8d46ad50e620c745eabcc19520e63a6fa4763cc7 Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Sat, 7 Nov 2026 07:57:55 +0500
+Subject: [PATCH 26/31] feat(data): grow and recover the user data image
+
+Check the per-instance data.img with e2fsck -p before mounting, grow the
+file and resize the filesystem in place when data_size increases, and keep a
+larger image instead of truncating it. The filesystem is measured with
+dumpe2fs, so a grow whose resize failed is retried even when the file
+already carries the target size, and e2fsck -f refreshes the check timestamp
+resize2fs requires.
+
+A crash can leave a loop mount without a guest: clear it by the mount's loop
+backing file, and clear it on teardown even when the state file is gone. An
+empty image left by a crash is recreated.
+
+Feature: data-image-recovery
+---
+ tools/actions/container_manager.py | 191 +++++++++++++++++++++++++++--
+ 1 file changed, 183 insertions(+), 8 deletions(-)
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index 2f71954..c3c471b 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -1,6 +1,7 @@
+ # Copyright 2021 Erfan Abdi
+ # SPDX-License-Identifier: GPL-3.0-or-later
+ 
++import json
+ import logging
+ import os
+ import glob
+@@ -153,6 +154,158 @@ def prepare_drivers_once(args):
+ 
+ DATA_IMAGE = "data.img"
+ DATA_MOUNT_STATE = ".data_image"
++DATA_CLEAN_STATE = ".data_image_clean"
++
++
++def _mount_table():
++    """[(source, target)] from /proc/self/mounts, with octal escapes decoded."""
++    mounts = []
++    try:
++        with open("/proc/self/mounts") as f:
++            for line in f:
++                words = line.split()
++                if len(words) >= 2:
++                    mounts.append((words[0], words[1].replace("\\040", " ")))
++    except OSError:
++        pass
++    return mounts
++
++
++def _loop_backing_file(source):
++    """The file behind /dev/loopN, or None for a non-loop or an unreadable source."""
++    name = os.path.basename(source)
++    if not name.startswith("loop"):
++        return None
++    try:
++        with open("/sys/block/{}/loop/backing_file".format(name)) as f:
++            return f.read().strip()
++    except OSError:
++        return None
++
++
++def _image_mountpoints(image):
++    """Targets currently mounted from ``image``.
++
++    A host crash leaves the loop mount behind after the guest is gone; it is the only state
++    that survives, so it is cleared by its backing file rather than by the state file.
++    """
++    real = os.path.realpath(image)
++    points = []
++    for source, target in _mount_table():
++        backing = _loop_backing_file(source)
++        if backing and os.path.realpath(backing) == real:
++            points.append(target)
++    return points
++
++
++def _unmount(args, mountpoint):
++    """Unmount, falling back to a lazy unmount; a stale mount must not block the next start."""
++    for flags in ([], ["-l"]):
++        tools.helpers.run.user(args, ["umount", *flags, mountpoint], check=False)
++        if not helpers.mount.ismount(mountpoint):
++            return True
++    logging.warning("could not unmount %s", mountpoint)
++    return False
++
++
++def _fsck_data_image(args, image):
++    """Check the image before mounting it. 0 is clean; 1 means errors were corrected."""
++    code = tools.helpers.run.user(args, ["e2fsck", "-p", image], check=False)
++    if code not in (0, 1):
++        raise RuntimeError(
++            "e2fsck failed for {} (exit {}); back up the image, or remove it to start with "
++            "fresh data".format(image, code))
++
++
++def _filesystem_bytes(args, image):
++    """The ext4 size in bytes, or None when dumpe2fs cannot report it."""
++    out = tools.helpers.run.user(
++        args, ["dumpe2fs", "-h", image], check=False, output_return=True)
++    values = {}
++    for line in out.splitlines():
++        key, _, value = line.partition(":")
++        if key.strip() in ("Block count", "Block size"):
++            values[key.strip()] = value.strip()
++    try:
++        return int(values["Block count"]) * int(values["Block size"])
++    except (KeyError, ValueError):
++        return None
++
++
++def _resize_filesystem(args, image):
++    """Resize the filesystem up to its file.
++
++    resize2fs refuses a filesystem that was mounted after its last check, and a preen
++    check does not refresh that timestamp, so force one here; 1 means errors were fixed.
++    """
++    code = tools.helpers.run.user(args, ["e2fsck", "-f", "-p", image], check=False)
++    if code not in (0, 1):
++        raise RuntimeError(
++            "e2fsck -f failed for {} (exit {}); back up the image, or remove it to start "
++            "with fresh data".format(image, code))
++    tools.helpers.run.user(args, ["resize2fs", image])
++
++
++def _read_clean_state(args, image):
++    """The filesystem size recorded after a clean stop, or None.
++
++    The marker is written after a successful unmount and removed before the next mount.
++    A crash leaves no marker, so the next start checks the image; a matching size and
++    mtime means nothing wrote the image since that unmount.
++    """
++    try:
++        with open(os.path.join(args.work, DATA_CLEAN_STATE)) as f:
++            data = json.load(f)
++        if data.get("size") != os.path.getsize(image):
++            return None
++        if data.get("mtime_ns") != os.stat(image).st_mtime_ns:
++            return None
++        fs_bytes = data.get("fs_bytes")
++        return fs_bytes if isinstance(fs_bytes, int) and fs_bytes > 0 else None
++    except (OSError, ValueError, TypeError):
++        return None
++
++
++def _write_clean_state(args, image):
++    try:
++        with open(os.path.join(args.work, DATA_CLEAN_STATE), "w") as f:
++            json.dump({
++                "size": os.path.getsize(image),
++                "mtime_ns": os.stat(image).st_mtime_ns,
++                "fs_bytes": _filesystem_bytes(args, image),
++            }, f)
++    except OSError:
++        pass
++
++
++def _remove_clean_state(args):
++    with suppress(OSError):
++        os.remove(os.path.join(args.work, DATA_CLEAN_STATE))
++
++
++def _grow_data_image(args, image, size_mb, fs_bytes=None):
++    """Grow the backing file and its filesystem.
++
++    ext4 cannot shrink online, so a data_size smaller than the image is a warning, not a
++    truncation: shrinking the file under the filesystem would corrupt it. A failed resize
++    leaves the file at the target size with a smaller filesystem, so the filesystem is
++    measured rather than inferred from the file size.
++    """
++    want = size_mb * 1024 * 1024
++    have = os.path.getsize(image)
++    if have < want:
++        tools.helpers.run.user(args, ["truncate", "-s", str(want), image])
++        have = want
++    elif have > want:
++        logging.warning(
++            "data image %s is %s MiB, larger than data_size %s MiB; keeping it",
++            image, have // (1024 * 1024), size_mb)
++    if fs_bytes is None:
++        fs_bytes = _filesystem_bytes(args, image)
++    if fs_bytes is not None and have - fs_bytes <= 65536:
++        return
++    _resize_filesystem(args, image)
++    logging.info("grew data image %s to %s MiB", image, have // (1024 * 1024))
+ 
+ 
+ def setup_data_image(args, session, size_mb):
+@@ -160,12 +313,29 @@ def setup_data_image(args, session, size_mb):
+ 
+     The image lives in the instance tree (root-owned); the mount root is chowned to the
+     session user so icons and other user-written state keep working, exactly like the plain
+-    data dir. An existing non-empty data dir is not hidden silently.
++    data dir. An existing non-empty data dir is not hidden silently. A stale mount from a
++    crash is cleared, the image is checked, and a larger data_size grows it in place.
++    A clean stop records the image size, mtime and filesystem size, so the next start can
++    skip the check and the dumpe2fs probe.
+     """
+     image = os.path.join(args.work, DATA_IMAGE)
+     mountpoint = session["waydroid_data"]
+     os.makedirs(mountpoint, exist_ok=True)
+-    if not os.path.exists(image):
++    for stale in _image_mountpoints(image):
++        logging.info("unmounting stale data image mount at %s", stale)
++        _unmount(args, stale)
++    clean = _read_clean_state(args, image) if os.path.exists(image) else None
++    _remove_clean_state(args)
++    if os.path.exists(image) and os.path.getsize(image) == 0:
++        # A crash during creation leaves an empty file; there is no filesystem to check.
++        with suppress(OSError):
++            os.remove(image)
++        clean = None
++    if os.path.exists(image):
++        if clean is None:
++            _fsck_data_image(args, image)
++        _grow_data_image(args, image, size_mb, clean)
++    else:
+         if os.path.isdir(mountpoint) and os.listdir(mountpoint):
+             raise RuntimeError(
+                 "refusing to mount a fresh data image over non-empty {}; move the data or "
+@@ -189,18 +359,23 @@ def setup_data_image(args, session, size_mb):
+ 
+ 
+ def teardown_data_image(args):
++    image = os.path.join(args.work, DATA_IMAGE)
+     state = os.path.join(args.work, DATA_MOUNT_STATE)
++    recorded = None
+     try:
+         with open(state) as f:
+-            mountpoint = f.readline().strip()
++            recorded = f.readline().strip() or None
+     except OSError:
+-        return
+-    if mountpoint and helpers.mount.ismount(mountpoint):
+-        tools.helpers.run.user(args, ["umount", mountpoint], check=False)
+-        if helpers.mount.ismount(mountpoint):
+-            tools.helpers.run.user(args, ["umount", "-l", mountpoint], check=False)
++        pass
++    points = _image_mountpoints(image)
++    if recorded and recorded not in points and helpers.mount.ismount(recorded):
++        points.append(recorded)
++    for mountpoint in points:
++        _unmount(args, mountpoint)
+     with suppress(OSError):
+         os.remove(state)
++    if os.path.exists(image) and not _image_mountpoints(image):
++        _write_clean_state(args, image)
+ 
+ 
+ def do_start(args, session):

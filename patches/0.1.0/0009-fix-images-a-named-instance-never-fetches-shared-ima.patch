@@ -1,0 +1,133 @@
+From 1ff27b863d60ac0a96a4539fe9c55b5ff067cd1c Mon Sep 17 00:00:00 2001
+From: spike <spike@local>
+Date: Sun, 25 Oct 2026 14:32:16 +0000
+Subject: [PATCH 09/31] fix(images): a named instance never fetches shared
+ images
+
+A fresh named instance starts with system_datetime = 0, so init and upgrade
+would download and extract the OTA images into the shared base image
+directory. That rewrites system.img and vendor.img under running guests and
+replaces the NVIDIA vendor image with the official one.
+
+Only the base instance fetches. A named instance requires the shared images
+to exist, inherits the image origin keys from the base config, and logs that
+the images belong to the base on upgrade. The shared-image init path also
+sets the OTA args and inherits the NVIDIA deployment before it returns.
+
+Feature: instance-images
+Co-authored-by: bdh <bdh@localhost>
+---
+ tools/actions/initializer.py | 33 ++++++++++++++++++++++++++++++++-
+ tools/actions/upgrader.py    |  5 ++++-
+ tools/helpers/images.py      | 31 +++++++++++++++++++++++++++++++
+ 3 files changed, 67 insertions(+), 2 deletions(-)
+
+diff --git a/tools/actions/initializer.py b/tools/actions/initializer.py
+index 7b6c0ef..d73998f 100644
+--- a/tools/actions/initializer.py
++++ b/tools/actions/initializer.py
+@@ -66,6 +66,35 @@ def setup_config(args):
+         args.images_path = tools.config.defaults["images_path"]
+     cfg["waydroid"]["images_path"] = args.images_path
+ 
++    if helpers.images.shared_with_base(args):
++        # S1: nothing is fetched for a named instance: no OTA lookups, no download (see images.py).
++        helpers.images.require_shared(args)
++        inherited = helpers.images.inherit_ota(cfg["waydroid"])
++        if inherited:
++            logging.info("Instance {}: images are shared with the base instance; inherited {}".format(
++                tools.config.defaults["instance"], ", ".join(inherited)))
++        # make_base_props() concatenates these args; OTA lookups never ran for a shared instance.
++        args.system_ota = cfg["waydroid"].get("system_ota") or "None"
++        args.vendor_ota = cfg["waydroid"].get("vendor_ota") or "None"
++        # The shared-images path used to return before this block, so a named instance never
++        # inherited the host's NVIDIA deployment and booted on SwiftShader. The base cfg wins
++        # when it describes a mode; otherwise init_defaults() writes the WDN default explicitly.
++        from tools.helpers import nvidia_native
++        for key, value in nvidia_native.inherit_from_base(cfg["waydroid"]):
++            logging.info("Instance {}: inherited {} = {} from {}".format(
++                tools.config.defaults["instance"], key, value, nvidia_native.CFG_PATH))
++        driver = nvidia_native.driver_mode(cfg["waydroid"])
++        if driver is not None:
++            dropped = nvidia_native.strip_derived_properties(cfg["properties"])
++            if dropped:
++                logging.info("Instance {}: removed from [properties], the driver mode derives them: {}".format(
++                    tools.config.defaults["instance"], ", ".join(dropped)))
++        written = nvidia_native.init_defaults(cfg["waydroid"])
++        if written:
++            logging.info(written)
++        tools.config.save(args, cfg)
++        return True
++
+     if has_preinstalled_images:
+         cfg["waydroid"]["system_ota"] = args.system_ota = "None"
+         cfg["waydroid"]["vendor_ota"] = args.vendor_ota = "None"
+@@ -161,7 +190,9 @@ def init(args):
+             except Exception as e:
+                 logging.debug(e)
+                 tools.actions.container_manager.stop(args, False)
+-    if args.images_path not in tools.config.defaults["preinstalled_images_paths"]:
++    if helpers.images.shared_with_base(args):
++        helpers.images.remove_overlay(args)
++    elif args.images_path not in tools.config.defaults["preinstalled_images_paths"]:
+         helpers.images.get(args)
+     else:
+         helpers.images.remove_overlay(args)
+diff --git a/tools/actions/upgrader.py b/tools/actions/upgrader.py
+index ebfb91a..7334d84 100644
+--- a/tools/actions/upgrader.py
++++ b/tools/actions/upgrader.py
+@@ -58,7 +58,10 @@ def upgrade(args):
+     migration(args)
+     helpers.drivers.loadBinderNodes(args)
+     if not args.offline:
+-        if args.images_path not in tools.config.defaults["preinstalled_images_paths"]:
++        if helpers.images.shared_with_base(args):
++            logging.info("Not fetching images for instance {}: they are shared with the base instance. "
++                         "Upgrade the base instance instead.".format(tools.config.defaults["instance"]))
++        elif args.images_path not in tools.config.defaults["preinstalled_images_paths"]:
+             helpers.images.get(args)
+         else:
+             logging.info("Upgrade refused because Waydroid was configured to load pre-installed image from {}.".format(args.images_path))
+diff --git a/tools/helpers/images.py b/tools/helpers/images.py
+index 6a7be3c..9869e21 100644
+--- a/tools/helpers/images.py
++++ b/tools/helpers/images.py
+@@ -21,6 +21,37 @@ def sha256sum(f):
+     f.seek(0)
+     return h.hexdigest()
+ 
++# Base-instance cfg keys that describe where the shared images came from.
++OTA_KEYS = ("system_ota", "vendor_ota", "system_datetime", "vendor_datetime", "vendor_type")
++BASE_CFG_PATH = "/var/lib/waydroid/waydroid.cfg"
++
++def shared_with_base(args):
++    """A named instance shares the base instance's system.img/vendor.img (config.set_instance keeps
++    images_path at base). Only the base instance may fetch: extracting an OTA zip over images the
++    other guests have mounted rewrites them under their feet, and the official vendor.img replaces
++    the NVIDIA vendor image. A fresh cfg has system_datetime = 0, so without this guard `init -n NAME`
++    downloads and extracts everything."""
++    return tools.config.defaults.get("instance", "default") != "default"
++
++def require_shared(args):
++    missing = [i for i in ("system.img", "vendor.img") if not os.path.isfile(os.path.join(args.images_path, i))]
++    if missing:
++        raise ValueError("Instance {} shares the base instance's images, but {} has no {}. Run "
++                         "'waydroid init' for the base instance first.".format(
++                             tools.config.defaults["instance"], args.images_path, " or ".join(missing)))
++
++def inherit_ota(waydroid, base_cfg=BASE_CFG_PATH):
++    """Copy the keys naming the shared images' origin from the base cfg; returns the copied keys."""
++    import configparser
++    if not os.path.isfile(base_cfg):
++        return []
++    base = configparser.ConfigParser(interpolation=None)
++    base.read(base_cfg)
++    got = [k for k in OTA_KEYS if base.has_option("waydroid", k)]
++    for k in got:
++        waydroid[k] = base.get("waydroid", k)
++    return got
++
+ 
+ def get(args):
+     cfg = tools.config.load(args)

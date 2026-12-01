@@ -1,0 +1,151 @@
+From d738e1ba2a4a88935eab30983b9ffd427ad8744e Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Wed, 11 Nov 2026 22:08:16 +0500
+Subject: [PATCH 31/31] feat(identity): name each guest after its instance
+
+The guest's DhcpClient sends Settings.Global.DEVICE_NAME, which defaults to
+Build.MODEL and is the same "WayDroid-x86_64-Device" on every image; dnsmasq
+therefore recorded every named guest under that name. waydroid-net.sh now
+passes --dhcp-host=<guest MAC>,<instance>, so the lease and DNS name are the
+instance even when the guest still reports the stock model. Named guests
+also get net.hostname=<instance> for guest-side consumers.
+
+Feature: guest-hostname
+---
+ data/scripts/waydroid-net-dhcp-host.sh     | 27 +++++++++++++++++++
+ data/scripts/waydroid-net-hostname-test.sh | 30 ++++++++++++++++++++++
+ data/scripts/waydroid-net.sh               |  8 +++++-
+ tools/helpers/lxc.py                       | 19 +++++++++++---
+ 4 files changed, 80 insertions(+), 4 deletions(-)
+ create mode 100755 data/scripts/waydroid-net-dhcp-host.sh
+ create mode 100755 data/scripts/waydroid-net-hostname-test.sh
+
+diff --git a/data/scripts/waydroid-net-dhcp-host.sh b/data/scripts/waydroid-net-dhcp-host.sh
+new file mode 100755
+index 0000000..4bc820a
+--- /dev/null
++++ b/data/scripts/waydroid-net-dhcp-host.sh
+@@ -0,0 +1,27 @@
++#!/bin/sh
++# Print the dnsmasq --dhcp-host argument that pins a named bridge's lease/DNS name to its
++# instance, or nothing for the shared default bridge. Android's DhcpClient sends
++# Settings.Global.DEVICE_NAME, which defaults to Build.MODEL; every Waydroid image reports
++# the same "WayDroid-x86_64-Device", so without this all named guests look identical in the
++# lease file. Called by waydroid-net.sh: <lxc-config> <bridge> [instance]. Root-free.
++set -u
++
++config=${1:-}
++vnic=${2:-}
++instance=${3:-}
++
++case "$vnic" in
++    waydroid-*) ;;
++    *) exit 0 ;;
++esac
++
++[ -n "$instance" ] || instance=${vnic#waydroid-}
++# The octet allocator accepts the same names; refuse anything dnsmasq could misparse.
++case "$instance" in
++    ''|*[!a-z0-9-]*|-*) exit 0 ;;
++esac
++
++mac=$(awk '$1 == "lxc.net.0.hwaddr" || $1 == "lxc.network.hwaddr" {print $3; exit}' "$config" 2>/dev/null)
++[ -n "$mac" ] || exit 0
++
++printf -- '--dhcp-host=%s,%s\n' "$mac" "$instance"
+diff --git a/data/scripts/waydroid-net-hostname-test.sh b/data/scripts/waydroid-net-hostname-test.sh
+new file mode 100755
+index 0000000..0d16dbd
+--- /dev/null
++++ b/data/scripts/waydroid-net-hostname-test.sh
+@@ -0,0 +1,30 @@
++#!/bin/sh
++# Self-check of waydroid-net-dhcp-host.sh: a named bridge pins dnsmasq's lease/DNS name to
++# the instance; the shared default bridge, a missing MAC and a bad name keep it stock.
++# Called the way waydroid-net.sh calls it: config path, bridge, instance. Root-free.
++set -u
++D=$(cd "$(dirname "$0")" && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
++ok=0; bad=0
++chk() { if [ "$2" = "$3" ]; then ok=$((ok+1)); echo "ok   $1"; else bad=$((bad+1)); echo "FAIL $1 (got '$2', want '$3')"; fi; }
++H="sh $D/waydroid-net-dhcp-host.sh"
++
++cat > "$T/named" <<'EOF'
++lxc.net.0.type = veth
++lxc.net.0.hwaddr = 02:16:3e:8b:5c:c4
++EOF
++cat > "$T/legacy" <<'EOF'
++lxc.network.hwaddr = 02:16:3e:8b:5c:c4
++EOF
++cat > "$T/nomac" <<'EOF'
++lxc.net.0.type = veth
++EOF
++
++chk "named bridge gets the instance name"      "$($H "$T/named" waydroid-e1 e1)" "--dhcp-host=02:16:3e:8b:5c:c4,e1"
++chk "instance falls back to the bridge suffix" "$($H "$T/named" waydroid-e1 '')" "--dhcp-host=02:16:3e:8b:5c:c4,e1"
++chk "legacy hwaddr key is read"                "$($H "$T/legacy" waydroid-e2 e2)" "--dhcp-host=02:16:3e:8b:5c:c4,e2"
++chk "default bridge keeps the stock name"      "$($H "$T/named" waydroid0 default)" ""
++chk "missing MAC keeps the stock name"         "$($H "$T/nomac" waydroid-e1 e1)" ""
++chk "missing config keeps the stock name"      "$($H "$T/missing" waydroid-e1 e1)" ""
++chk "bad instance name is refused"             "$($H "$T/named" waydroid-e1 'E1')" ""
++chk "leading dash is refused"                  "$($H "$T/named" waydroid-e1 '-e1')" ""
++echo "waydroid-net-hostname-test: $ok ok, $bad failed"; [ "$bad" = 0 ]
+diff --git a/data/scripts/waydroid-net.sh b/data/scripts/waydroid-net.sh
+index 1a89f1d..c765190 100755
+--- a/data/scripts/waydroid-net.sh
++++ b/data/scripts/waydroid-net.sh
+@@ -226,11 +226,17 @@ start() {
+         LXC_DHCP_PING_ARG="--no-ping"
+     fi
+ 
++    # S1: dnsmasq otherwise records the client's own hostname, which is the same stock
++    # Build.MODEL for every guest. Pin the lease/DNS name to the instance instead; the
++    # default bridge keeps the stock behavior.
++    LXC_DHCP_HOST_ARG=$(sh "$(dirname "$0")/waydroid-net-dhcp-host.sh" \
++        "$WAYDROID_LXC_CONFIG" "$vnic" "${WAYDROID_INSTANCE:-${vnic#waydroid-}}")
++
+     if [ ! -d "${varlib}"/misc ]; then
+         mkdir "${varlib}"/misc
+     fi
+ 
+-    dnsmasq $LXC_DHCP_CONFILE_ARG $LXC_DOMAIN_ARG $LXC_DHCP_PING_ARG -u ${DNSMASQ_USER} \
++    dnsmasq $LXC_DHCP_CONFILE_ARG $LXC_DOMAIN_ARG $LXC_DHCP_PING_ARG $LXC_DHCP_HOST_ARG -u ${DNSMASQ_USER} \
+             --strict-order --bind-interfaces --pid-file="${varrun}"/dnsmasq.pid \
+             --listen-address ${LXC_ADDR} --dhcp-range ${LXC_DHCP_RANGE} \
+             --dhcp-lease-max=${LXC_DHCP_MAX} --dhcp-no-override \
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index 8aba627..7512df7 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -521,6 +521,21 @@ def _display_props(cfg):
+     return props
+ 
+ 
++def _identity_props(instance):
++    """Named guests report their own identity; the default keeps the stock host-derived one.
++
++    net.hostname covers guest-side consumers. The host-visible DHCP lease/DNS name is pinned
++    by waydroid-net-dhcp-host.sh, because Android's DhcpClient reads Settings.Global.DEVICE_NAME
++    (Build.MODEL) and would otherwise send the shared "WayDroid-x86_64-Device" for every guest."""
++    if instance == "default":
++        return []
++    return [
++        "ro.product.waydroid.name=" + instance,
++        "ro.waydroid.instance=" + instance,
++        "net.hostname=" + instance,
++    ]
++
++
+ def make_base_props(args):
+     def find_hal(hardware):
+         hardware_props = [
+@@ -653,9 +668,7 @@ def make_base_props(args):
+                     if f_value != "":
+                         props.append("ro.product.waydroid." +
+                                      product + "=" + f_value)
+-    if instance != "default":
+-        props.append("ro.product.waydroid.name=" + instance)
+-        props.append("ro.waydroid.instance=" + instance)
++    props.extend(_identity_props(instance))
+ 
+     prop_fp = tools.helpers.props.host_get(args, "ro.vendor.build.fingerprint")
+     if prop_fp != "":

@@ -1,0 +1,43 @@
+name: verify
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  patches:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # build-source.sh uses the patch set's last commit date for a
+          # reproducible archive timestamp.
+          fetch-depth: 0
+
+      - name: Verify every published patch set
+        run: |
+          set -eu
+          found=0
+          for dir in patches/*/; do
+            [ -f "$dir/set.toml" ] || continue
+            found=1
+            version=${dir#patches/}
+            version=${version%/}
+            echo "::group::$version"
+            ( cd "$dir" && sha256sum -c SHA256SUMS )
+            "$dir/rebuild.sh"
+            ./scripts/build-source.sh "$version" "$RUNNER_TEMP/dist"
+            ./scripts/build-source.sh "$version" "$RUNNER_TEMP/dist-again" >/dev/null
+            cmp "$RUNNER_TEMP/dist/blackdroid-patches-$version.tar.gz" \
+                "$RUNNER_TEMP/dist-again/blackdroid-patches-$version.tar.gz"
+            mkdir -p "$RUNNER_TEMP/unpacked"
+            tar -xzf "$RUNNER_TEMP/dist/blackdroid-patches-$version.tar.gz" \
+                -C "$RUNNER_TEMP/unpacked"
+            "$RUNNER_TEMP/unpacked/blackdroid-patches-$version/rebuild.sh"
+            echo "::endgroup::"
+          done
+          [ "$found" = 1 ]

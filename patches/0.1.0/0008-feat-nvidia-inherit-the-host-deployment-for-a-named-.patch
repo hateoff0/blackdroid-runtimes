@@ -1,0 +1,204 @@
+From 0abb7d0bc223b3bb743f5898d977316842f984c3 Mon Sep 17 00:00:00 2001
+From: hateoff0 <vasilhayatoff@gmail.com>
+Date: Sun, 25 Oct 2026 17:27:11 +0500
+Subject: [PATCH 08/31] feat(nvidia): inherit the host deployment for a named
+ instance
+
+`waydroid init -n NAME` copied the base config and then wrote
+nvidia_driver_mode = DEFAULT_MODE and nvidia_native_gl unconditionally,
+leaving nvidia_link, nvidia_native_root and the decode-route switch unset.
+The named container then found no complete deployment in its own config.
+
+Seed every nvidia_* key and drm_device from the base config, where
+waydroid-nvidia-setup writes the host's deployment once. Inheritance is all
+or nothing: an instance config that already names an NVIDIA key is left
+manual, and a mode-less base config is refused loudly rather than silently
+defaulted.
+
+Drop mode-derived [properties] keys the base config carries into the
+instance config. They are generated from [waydroid] and the host; leaving
+them makes check_properties() refuse the instance at container build.
+
+Feature: nvidia-inherit
+---
+ tools/actions/initializer.py   | 11 ++++++
+ tools/actions/upgrader.py      | 10 ++++++
+ tools/helpers/lxc.py           |  6 ++--
+ tools/helpers/nvidia_native.py | 62 ++++++++++++++++++++++++++++------
+ 4 files changed, 76 insertions(+), 13 deletions(-)
+
+diff --git a/tools/actions/initializer.py b/tools/actions/initializer.py
+index 9ff6958..7b6c0ef 100644
+--- a/tools/actions/initializer.py
++++ b/tools/actions/initializer.py
+@@ -119,7 +119,18 @@ def setup_config(args):
+     cfg["waydroid"]["system_ota"] = args.system_ota
+     cfg["waydroid"]["vendor_ota"] = args.vendor_ota
+     # waydroid-nvidia: a fresh cfg gets the default NVIDIA driver mode written explicitly (announced).
++    # S1: a named instance's cfg starts with no GPU keys, while the host's deployment is described
++    # once, in the base instance's cfg - inherit what the instance lacks before writing defaults.
+     from tools.helpers import nvidia_native
++    for key, value in nvidia_native.inherit_from_base(cfg["waydroid"]):
++        logging.info("Instance {}: inherited {} = {} from {}".format(
++            tools.config.defaults["instance"], key, value, nvidia_native.CFG_PATH))
++    driver = nvidia_native.driver_mode(cfg["waydroid"])
++    if driver is not None:
++        dropped = nvidia_native.strip_derived_properties(cfg["properties"])
++        if dropped:
++            logging.info("Instance {}: removed from [properties], the driver mode derives them: {}".format(
++                tools.config.defaults["instance"], ", ".join(dropped)))
+     written = nvidia_native.init_defaults(cfg["waydroid"])
+     if written:
+         logging.info(written)
+diff --git a/tools/actions/upgrader.py b/tools/actions/upgrader.py
+index 43ec933..ebfb91a 100644
+--- a/tools/actions/upgrader.py
++++ b/tools/actions/upgrader.py
+@@ -33,6 +33,16 @@ def migration(args):
+ 
+ def upgrade(args):
+     get_config(args)
++    # S1: a named instance's cfg inherits [properties] keys the driver mode derives (the base
++    # instance's setup wrote them there), and 'upgrade -o' regenerates waydroid_base.prop from this
++    # cfg: strip them before make_base_props() refuses the container.
++    from tools.helpers import nvidia_native
++    cfg = tools.config.load(args)
++    if nvidia_native.driver_mode(cfg["waydroid"]) is not None:
++        dropped = nvidia_native.strip_derived_properties(cfg["properties"])
++        if dropped:
++            logging.info("Removed from [properties], the driver mode derives them: {}".format(", ".join(dropped)))
++            tools.config.save(args, cfg)
+     status = "STOPPED"
+     if os.path.exists(tools.config.defaults["lxc"] + "/" + tools.config.defaults["container_name"]):
+         status = helpers.lxc.status(args)
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index 4060340..f6f715f 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -143,7 +143,7 @@ def generate_nodes_lxc_config(args):
+     driver = nvidia_native.driver_mode(cfg["waydroid"])
+     if driver is not None:
+         logging.info(nvidia_native.announce(driver))
+-        nvidia_native.check_properties(cfg["properties"], driver)
++        nvidia_native.check_properties(cfg["properties"], driver, args.config)
+     if driver is not None and driver.mode == "venus":
+         nvidia_native.check_venus(driver, cfg["waydroid"])
+     native = driver is not None and driver.native
+@@ -462,12 +462,12 @@ def make_base_props(args):
+     # waydroid-nvidia-prolapse: properties derived from nvidia_driver_mode/nvidia_native_gl and the
+     # deployment (ro.hardware.vulkan/egl, zygote preload, Venus socket, the Codec2 listing of a root
+     # with the NVDEC decoder: nvidia_native.mode_properties). They replace Waydroid's own values
+-    # above; [properties] may not set them (check_properties).
++    # above; [properties] may not set them (check_properties, which names args.config).
+     cfg = tools.config.load(args)
+     from tools.helpers import nvidia_native
+     driver = nvidia_native.driver_mode(cfg["waydroid"])
+     if driver is not None:
+-        nvidia_native.check_properties(cfg["properties"], driver)
++        nvidia_native.check_properties(cfg["properties"], driver, args.config)
+         props = nvidia_native.apply_mode_properties(props, driver)
+ 
+     # now append/override with values in [properties] section of waydroid.cfg
+diff --git a/tools/helpers/nvidia_native.py b/tools/helpers/nvidia_native.py
+index 907b25c..8e3a94a 100755
+--- a/tools/helpers/nvidia_native.py
++++ b/tools/helpers/nvidia_native.py
+@@ -161,6 +161,7 @@
+ # Nothing is 'optional': a missing piece fails `waydroid upgrade -o` with the entry's name
+ # instead of surfacing as an opaque failure deep inside the guest (project principle: no
+ # silent fallbacks). Every check here raises OSError with the remedy.
++import configparser
+ import glob
+ import sys
+ import json
+@@ -329,6 +330,26 @@ def init_defaults(waydroid):
+                 MODE_KEY, DEFAULT_MODE, GL_KEY, DEFAULT_NATIVE_GL, INSTALL_KEY, DEFAULT_INSTALL, SETUP, SWITCH_TOOL))
+ 
+ 
++def inherit_from_base(waydroid, base_cfg=CFG_PATH):
++    """Called by `waydroid init -n NAME` before init_defaults(): a named instance's cfg starts empty,
++    while the host's NVIDIA deployment is described once, in the base instance's cfg (that is where
++    waydroid-nvidia-setup writes it). Copy every nvidia_* key the instance does not set, plus
++    drm_device (the render node gralloc allocates on, named by PCI vendor), so the instance boots the
++    driver this host has instead of the DEFAULT_MODE the host may not satisfy (the container start
++    fails on the missing root link). Returns the copied [(key, value)]: empty when the instance
++    already names a mode, the base cfg is absent, or base_cfg is the cfg being initialized (the base
++    instance itself)."""
++    if any(waydroid.get(k) for k in NVIDIA_KEYS) or not os.path.isfile(base_cfg):
++        return []
++    base = configparser.ConfigParser(interpolation=None)
++    base.read(base_cfg)
++    copied = [(key, value) for key, value in base["waydroid"].items()
++              if (key.startswith("nvidia_") or key == "drm_device") and not waydroid.get(key)]
++    for key, value in copied:
++        waydroid[key] = value
++    return copied
++
++
+ def root_link(mode):
+     """(link, real target) of a native mode's root convention. Raises OSError naming the staging
+     command when the link is missing, not a symlink, or dangling."""
+@@ -513,8 +534,27 @@ def mode_properties(dm):
+ 
+ 
+ def derived_properties():
+-    """Every key some mode derives; [properties] may set none of them."""
+-    return CORE_PROPERTIES + tuple(k for k, _ in MEDIA_BASE_PROPERTIES)
++    """Every key some mode derives; [properties] may set none of them. The gralloc pair is derived
++    too: lxc.py emits it from the host's GPU detection, and in a native mode gralloc must allocate on
++    the render node drm_device names, so an override there silently moves allocations off the NVIDIA
++    GPU. waydroid-nvidia-setup writes both into the base cfg for its own mode."""
++    return CORE_PROPERTIES + GRALLOC_PROPERTIES + tuple(k for k, _ in MEDIA_BASE_PROPERTIES)
++
++
++# Derived from the host's GPU detection (lxc.py make_base_props) and from drm_device in a native mode.
++GRALLOC_PROPERTIES = ("ro.hardware.gralloc", "gralloc.gbm.device")
++
++
++def strip_derived_properties(properties):
++    """`waydroid init` (setup_config) and `waydroid upgrade -o` (upgrader): drop from [properties]
++    every key a driver mode derives. waydroid-nvidia-setup writes them into the base instance's cfg,
++    and a named instance that starts from that cfg inherits them; check_properties() refuses them, so
++    the container would not build. The mode derives them from [waydroid] and from the host, so the
++    instance's copy is dead weight: delete it. Returns the dropped keys (caller logs and saves)."""
++    dropped = [key for key in derived_properties() if key in properties]
++    for key in dropped:
++        del properties[key]
++    return dropped
+ 
+ 
+ def apply_mode_properties(props, dm):
+@@ -526,23 +566,25 @@ def apply_mode_properties(props, dm):
+     return props
+ 
+ 
+-def check_properties(props, dm):
++def check_properties(props, dm, cfg_path=CFG_PATH):
+     """Raise OSError if waydroid.cfg [properties] sets a mode-derived property (or, in the native
+-    modes, the runtime-only decode route switch)."""
++    modes, the runtime-only decode route switch). cfg_path names the file to edit: for `-n NAME` that
++    is the instance's own cfg, not the base instance's."""
+     derived = [key for key in derived_properties() if key in props]
+     if derived:
+         want = ", ".join("{}={}".format(k, v if v is not None else "(absent)") for k, v in mode_properties(dm))
+-        raise OSError("NVIDIA driver mode {}: waydroid.cfg [properties] sets {}; these are derived from "
++        raise OSError("NVIDIA driver mode {}: {} [properties] sets {}; these are derived from "
+                       "[waydroid] {}/{} (and, for the Codec2 listing, from the root's media record): this mode "
+                       "writes {}. Delete them from {} [properties] and re-run 'waydroid upgrade -o' ({} does "
+-                      "both)".format(dm.mode, ", ".join(derived), MODE_KEY, GL_KEY, want, CFG_PATH, SWITCH_TOOL))
++                      "both)".format(dm.mode, cfg_path, ", ".join(derived), MODE_KEY, GL_KEY, want, cfg_path,
++                                     SWITCH_TOOL))
+     if dm.native and DECODE_ROUTE_PROPERTY in props:
+         # persist.* set at runtime is saved in the guest's /data/property and loaded after
+         # waydroid_base.prop, so a [properties] entry would be silently shadowed by it.
+-        raise OSError("NVIDIA native mode: waydroid.cfg [properties] sets {0}; that switch is runtime-only. "
+-                      "Delete it from /var/lib/waydroid/waydroid.cfg, re-run 'waydroid upgrade -o', and use "
+-                      "'waydroid prop set {0} on|off' (applies live, persists across restarts).".format(
+-                          DECODE_ROUTE_PROPERTY))
++        raise OSError("NVIDIA native mode: {cfg} [properties] sets {prop}; that switch is runtime-only. "
++                      "Delete it from {cfg}, re-run 'waydroid upgrade -o', and use "
++                      "'waydroid prop set {prop} on|off' (applies live, persists across restarts).".format(
++                          cfg=cfg_path, prop=DECODE_ROUTE_PROPERTY))
+ 
+ 
+ def check_base_prop(path, dm):

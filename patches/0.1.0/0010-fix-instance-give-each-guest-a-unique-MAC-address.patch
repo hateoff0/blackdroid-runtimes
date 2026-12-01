@@ -1,0 +1,47 @@
+From 935a8ba2ea444862facdb8a23839c1004fea8137 Mon Sep 17 00:00:00 2001
+From: spike <spike@local>
+Date: Tue, 27 Oct 2026 00:22:26 +0500
+Subject: [PATCH 10/31] fix(instance): give each guest a unique MAC address
+
+The stock LXC template reuses one guest MAC for every container. Two guests
+with the same MAC on one host are ambiguous to dnsmasq and to the network,
+even when their bridges differ. Derive a locally administered MAC from the
+instance name (02:16:3e: plus 24 bits of SHA-256) and write it into the
+instance's LXC config.
+
+Feature: guest-mac
+---
+ tools/helpers/lxc.py | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index f6f715f..c60d35d 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -4,6 +4,7 @@ import subprocess
+ import os
+ import logging
+ import glob
++import hashlib
+ import shutil
+ import signal
+ import stat
+@@ -274,6 +275,18 @@ def set_lxc_config(args):
+                     tools.config.defaults["container_name"])
+         command = ["sed", "-i", expr, lxc_path + "/config"]
+         tools.helpers.run.user(args, command)
++        # S1: the stock template reuses one MAC for every guest. On separate bridges that is
++        # harmless, but two guests with one MAC are a product bug. Derive a locally administered
++        # MAC from the instance name; 40 bits keep a collision out of reach for any realistic
++        # instance count.
++        # shortcut: hash, not a state allocator; the daemon will own the MAC allocation.
++        digest = hashlib.sha256(inst.encode("utf-8")).digest()
++        mac = "02:16:3e:" + ":".join("{:02x}".format(b) for b in digest[:5])
++        command = ["sed", "-i",
++                   "-e", "s|^lxc\\.net\\.0\\.hwaddr = .*|lxc.net.0.hwaddr = {}|".format(mac),
++                   "-e", "s|^lxc\\.network\\.hwaddr = .*|lxc.network.hwaddr = {}|".format(mac),
++                   lxc_path + "/config"]
++        tools.helpers.run.user(args, command)
+     command = ["cp", "-fpr", seccomp_profile, lxc_path + "/waydroid.seccomp"]
+     tools.helpers.run.user(args, command)
+     if get_apparmor_status(args):

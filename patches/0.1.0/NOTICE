@@ -1,0 +1,19 @@
+blackdroid runtime bundles and patch sets
+Copyright (C) 2026 blackdroid contributors
+
+This distribution includes software from the Waydroid project:
+https://github.com/waydroid/waydroid
+Copyright (C) Waydroid contributors
+Licensed under GPL-3.0-or-later.
+
+It also includes the waydroid-nvidia integration and native-mounts layer from:
+https://github.com/Shiro836/waydroid-nvidia
+Copyright (c) 2026 waydroid-nvidia contributors
+The original waydroid-nvidia work is MIT-licensed; see that repository for the
+per-directory licensing notice.
+
+The blackdroid patch series and runtime bundles are licensed under
+GPL-3.0-or-later. See LICENSE.
+
+No Android system images, NVIDIA driver binaries, libndk/libhoudini blobs or
+other proprietary payloads are included in the runtime bundles or patch sets.

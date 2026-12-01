@@ -1,0 +1,89 @@
+From bcec3a34dad0003cf1bad767cc50f86cb0c078bd Mon Sep 17 00:00:00 2001
+From: spike <spike@local>
+Date: Tue, 27 Oct 2026 15:39:43 +0500
+Subject: [PATCH 11/31] fix(instance): give the container time to stop before
+ SIGKILL
+
+`lxc-stop -k` kills the container immediately, leaving Android services
+(including netd) in a restarting state and risking unflushed /data on every
+session stop. Ask LXC to stop with a 30 second timeout first, then force-kill
+only if the container is still running.
+
+A partial or repeated stop also left args.session set, and the next start
+refused with "Already tracking a session". Clear the session in a finally
+block and make unmount failures non-fatal, so one already-unmounted path
+does not wedge the instance.
+
+Feature: instance-stop
+---
+ tools/actions/container_manager.py | 15 ++++++++++-----
+ tools/helpers/lxc.py               | 13 ++++++++++---
+ tools/helpers/mount.py             |  2 +-
+ 3 files changed, 21 insertions(+), 9 deletions(-)
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index 773cc0a..dcc7c97 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -265,14 +265,19 @@ def stop(args, quit_session=True):
+         with suppress(Exception):
+             helpers.mount.umount_all(args, tools.config.defaults["data"])
+ 
+-        if "session" in args:
++    except Exception as e:
++        logging.debug("Error while stopping container: %s", e)
++    finally:
++        # Clear the session even when one sub-step failed (e.g. a concurrent stop already
++        # unmounted rootfs): otherwise the next Start() refuses with "Already tracking a
++        # session" and the instance never boots again.
++        if hasattr(args, "session"):
++            session = args.session
++            del args.session
+             if quit_session:
+                 logging.info("Terminating session because the container was stopped")
+                 with suppress(OSError):
+-                    os.kill(int(args.session["pid"]), signal.SIGUSR1)
+-            del args.session
+-    except Exception as e:
+-        logging.debug("Error while stopping container: %s", e)
++                    os.kill(int(session["pid"]), signal.SIGUSR1)
+ 
+ def restart(args):
+     status = helpers.lxc.status(args)
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index c60d35d..8c84038 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -568,9 +568,16 @@ def start(args):
+         os.chmod(args.log, 0o666)
+ 
+ def stop(args):
+-    command = ["lxc-stop", "-P",
+-               tools.config.defaults["lxc"], "-n", tools.config.defaults["container_name"], "-k"]
+-    tools.helpers.run.user(args, command)
++    # Give init a window to shut down and flush /data before the forced kill. A session stop
++    # runs this path on every cycle; lxc-stop -k alone leaves Android services (netd among
++    # them) in a restarting state under repeated start/stop.
++    command = ["lxc-stop", "-P", tools.config.defaults["lxc"],
++               "-n", tools.config.defaults["container_name"], "-t", "30"]
++    tools.helpers.run.user(args, command, check=False, output_return=True)
++    if status(args) != "STOPPED":
++        command = ["lxc-stop", "-P", tools.config.defaults["lxc"],
++                   "-n", tools.config.defaults["container_name"], "-k"]
++        tools.helpers.run.user(args, command)
+ 
+ def freeze(args):
+     command = ["lxc-freeze", "-P", tools.config.defaults["lxc"], "-n", tools.config.defaults["container_name"]]
+diff --git a/tools/helpers/mount.py b/tools/helpers/mount.py
+index 236ff5b..42246a3 100644
+--- a/tools/helpers/mount.py
++++ b/tools/helpers/mount.py
+@@ -105,7 +105,7 @@ def umount_all(args, folder):
+     """
+     all_list = umount_all_list(folder)
+     for mountpoint in all_list:
+-        tools.helpers.run.user(args, ["umount", mountpoint])
++        tools.helpers.run.user(args, ["umount", mountpoint], check=False)
+     for mountpoint in all_list:
+         if ismount(mountpoint):
+             raise RuntimeError("Failed to umount: " + mountpoint)

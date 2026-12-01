@@ -1,0 +1,36 @@
+From 60b1b2030eb5938950a86a4ef1a59a0d0a5eac00 Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Thu, 5 Nov 2026 21:05:56 +0500
+Subject: [PATCH 23/31] fix(nvidia): accept the gated vendor image through a
+ symlink
+
+check_vendor_image compared the setup's recorded path with the instance's
+images_path string, so a private WAYDROID_ROOT that exposed the very same
+gated vendor image through its own path (a symlink) was refused even though
+the build record and sha256 matched. Compare the files with samefile
+instead.
+
+Feature: vendor-image-symlink
+---
+ tools/helpers/nvidia_native.py | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/tools/helpers/nvidia_native.py b/tools/helpers/nvidia_native.py
+index 4cb3ed6..1709683 100755
+--- a/tools/helpers/nvidia_native.py
++++ b/tools/helpers/nvidia_native.py
+@@ -1677,7 +1677,13 @@ def check_vendor_image(dm, waydroid, state=None, packaged_record=None):
+                           where, image, describe_image(props), VERSION_PROP, SETUP))
+     record = load_vendor_image_record(state)
+     problems = []
+-    if record["vendor_img"]["path"] != image:
++    # The same gated file can be exposed under a private root (WAYDROID_ROOT) through a symlink;
++    # compare the files, not the path strings.
++    try:
++        same_image = os.path.samefile(record["vendor_img"]["path"], image)
++    except OSError:
++        same_image = False
++    if not same_image:
+         problems.append("the setup installed {}, Waydroid boots {}".format(record["vendor_img"]["path"], image))
+     if record["build_record_sha256"] != props[BUILD_RECORD_PROP]:
+         problems.append("{} carries release bundle {} ({}), the setup gated {} ({})".format(

@@ -1,0 +1,17 @@
+# Changelog
+
+## 0.1.0 — 2026-11-26
+
+First runtime release.
+
+- `blackdroid-mesa-0.1.0` and `blackdroid-nvidia-0.1.0` bundles for Waydroid 1.6.3, built
+  from base `a33a5c0b31d89d6ce687381104b30aff4dd2d330`, the waydroid-nvidia 0.2.0
+  precondition and the `blackdroid-patches-0.1.0` series (31 patches). Both bundles share
+  tree `3e15dde6cc1c20aa19a5fcad58286185dd55d008`.
+- `runtimes.toml` catalog and release `SHA256SUMS`.
+- Source assets published on 2026-12-01: `blackdroid-patches-0.1.0.tar.gz` (precondition,
+  series, squashed patch, `set.toml`, rebuild script and documentation) and the standalone
+  squashed patch. The bundles are byte-identical to the original 0.1.0 assets; adding the
+  source did not change the catalog or either archive.
+- `patches/0.1.0/` and `docs/patch-policy.md` describe the set, its checks and how a new
+  set is proposed.

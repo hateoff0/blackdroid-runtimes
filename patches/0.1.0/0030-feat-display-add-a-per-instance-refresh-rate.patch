@@ -1,0 +1,68 @@
+From 8f733691c04e56b0da6af5a9e93225f2fe9dc2ba Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Wed, 11 Nov 2026 21:20:48 +0500
+Subject: [PATCH 30/31] feat(display): add a per-instance refresh rate
+
+[waydroid] refresh writes persist.waydroid.refresh_rate, the rate hwcomposer
+advertises to SurfaceFlinger for this instance. Without it the guest follows
+the fastest active host display. Accept an integer from 1 to 1000 Hz; an
+absent key keeps the host-derived behaviour.
+
+Feature: refresh-rate
+---
+ tools/helpers/lxc.py | 35 +++++++++++++++++++++++++++--------
+ 1 file changed, 27 insertions(+), 8 deletions(-)
+
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index 7486f8c..8aba627 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -496,6 +496,31 @@ def generate_session_lxc_config(args, session):
+     command = ["mv", config_nodes_tmp_path, lxc_path]
+     tools.helpers.run.user(args, command)
+ 
++DISPLAY_MAX_REFRESH_HZ = 1000  # hwcomposer ignores persist.waydroid.refresh_rate above this
++
++
++def _display_props(cfg):
++    """[waydroid] width/height/refresh -> persist.* props read by the vendor display service.
++
++    width/height fix the guest display instead of following the host window; refresh is the
++    rate hwcomposer advertises to SurfaceFlinger (absent: the fastest active host display)."""
++    props = []
++    for key in ("width", "height"):
++        value = (cfg["waydroid"].get(key) or "").strip()
++        if value:
++            if not value.isdigit() or int(value) <= 0:
++                raise ValueError("waydroid.{} must be a positive integer, got {!r}".format(key, value))
++            props.append("persist.waydroid." + key + "=" + value)
++    value = (cfg["waydroid"].get("refresh") or "").strip()
++    if value:
++        if not value.isdigit() or not 0 < int(value) <= DISPLAY_MAX_REFRESH_HZ:
++            raise ValueError(
++                "waydroid.refresh must be an integer between 1 and {} Hz, got {!r}".format(
++                    DISPLAY_MAX_REFRESH_HZ, value))
++        props.append("persist.waydroid.refresh_rate=" + value)
++    return props
++
++
+ def make_base_props(args):
+     def find_hal(hardware):
+         hardware_props = [
+@@ -641,14 +666,8 @@ def make_base_props(args):
+     # with the NVDEC decoder: nvidia_native.mode_properties). They replace Waydroid's own values
+     # above; [properties] may not set them (check_properties, which names args.config).
+     cfg = tools.config.load(args)
+-    # The vendor display service reads these persist props (strings in vendor.img); a
+-    # per-instance width/height fixes the guest display instead of following the host window.
+-    for key in ("width", "height"):
+-        value = (cfg["waydroid"].get(key) or "").strip()
+-        if value:
+-            if not value.isdigit() or int(value) <= 0:
+-                raise ValueError("waydroid.{} must be a positive integer, got {!r}".format(key, value))
+-            props.append("persist.waydroid." + key + "=" + value)
++    # The vendor display service reads these persist props (strings in vendor.img).
++    props.extend(_display_props(cfg))
+     from tools.helpers import nvidia_native
+     driver = nvidia_native.driver_mode(cfg["waydroid"])
+     if driver is not None:

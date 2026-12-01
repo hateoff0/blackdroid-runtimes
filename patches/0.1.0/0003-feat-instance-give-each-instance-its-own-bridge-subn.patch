@@ -1,0 +1,247 @@
+From 88627ed83c375369f941af39d6a2e18355089bb6 Mon Sep 17 00:00:00 2001
+From: hateoff0 <vasilhayatoff@gmail.com>
+Date: Tue, 20 Oct 2026 21:52:44 +0500
+Subject: [PATCH 03/31] feat(instance): give each instance its own bridge,
+ subnet and daemon bus
+
+A named instance gets bridge waydroid-<name> and a /24 allocated once from
+host-wide state, so two instances (or two Waydroid roots) cannot pick the
+same subnet. Allocation is serialised with flock and persisted under
+WAYDROID_NET_STATE.
+
+The container manager passes the selected instance's config path to
+waydroid-net.sh, so dnsmasq and the firewall rules read the bridge for that
+instance. The daemon bus name carries the same instance suffix.
+
+Feature: instance-network
+---
+ data/scripts/waydroid-net-octet-test.sh | 25 +++++++++++++
+ data/scripts/waydroid-net-octet.sh      | 45 +++++++++++++++++++++++
+ data/scripts/waydroid-net.sh            | 48 ++++++++++++++++++-------
+ tools/actions/container_manager.py      | 10 +++---
+ tools/helpers/net.py                    |  4 ++-
+ 5 files changed, 114 insertions(+), 18 deletions(-)
+ create mode 100755 data/scripts/waydroid-net-octet-test.sh
+ create mode 100755 data/scripts/waydroid-net-octet.sh
+
+diff --git a/data/scripts/waydroid-net-octet-test.sh b/data/scripts/waydroid-net-octet-test.sh
+new file mode 100755
+index 0000000..79c1109
+--- /dev/null
++++ b/data/scripts/waydroid-net-octet-test.sh
+@@ -0,0 +1,25 @@
++#!/bin/sh
++# Self-check of waydroid-net-octet.sh, called the way waydroid-net.sh calls it: name only, state dir
++# from the environment, never from the caller's cwd or from an instance directory. Root-free.
++set -u
++D=$(cd "$(dirname "$0")" && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
++export WAYDROID_NET_STATE="$T/octets"; ok=0; bad=0
++chk() { if [ "$2" = "$3" ]; then ok=$((ok+1)); echo "ok   $1"; else bad=$((bad+1)); echo "FAIL $1 (got '$2', want '$3')"; fi; }
++A="sh $D/waydroid-net-octet.sh"
++
++chk "first instance gets 241"              "$($A inst2)" 241
++chk "same instance, same octet"            "$($A inst2)" 241
++chk "second instance gets a different one" "$($A inst3)" 242
++chk "name similarity does not matter"      "$($A a)$($A b)" 243244
++$A free inst3
++chk "freed octet is reused"                "$($A inst9)" 242
++chk "bad name is refused"                  "$($A '../x' 2>/dev/null; echo rc=$?)" "rc=1"
++chk "uppercase refused"                    "$($A Foo 2>/dev/null; echo rc=$?)" "rc=1"
++# concurrency: 10 parallel first-time allocations must all differ (the point of the flock)
++for i in 1 2 3 4 5 6 7 8 9 10; do ( $A "par$i" > "$T/p$i" ) & done; wait
++chk "10 parallel allocations are unique"   "$(cat "$T"/p* | sort | uniq | wc -l)" 10
++# exhaustion is loud, not a reuse
++for i in $(seq 1 30); do $A "fill$i" >/dev/null 2>&1; done
++chk "cap is enforced (no octet > 255)"     "$(cat "$T"/octets/* | sort -n | tail -1)" 255
++chk "no duplicate octets in state"         "$(cat "$T"/octets/* | sort | uniq -d | wc -l)" 0
++echo "waydroid-net-octet-test: $ok ok, $bad failed"; [ "$bad" = 0 ]
+diff --git a/data/scripts/waydroid-net-octet.sh b/data/scripts/waydroid-net-octet.sh
+new file mode 100755
+index 0000000..459a55c
+--- /dev/null
++++ b/data/scripts/waydroid-net-octet.sh
+@@ -0,0 +1,45 @@
++#!/bin/sh
++# S1: stable, collision-free third octet for a named instance's bridge subnet (192.168.<octet>.0/24).
++# Usage: waydroid-net-octet.sh <instance-name>        -> prints the octet (allocates on first use)
++#        waydroid-net-octet.sh free <instance-name>   -> releases it (run after deleting an instance)
++# State: ONE directory shared by every instance, $WAYDROID_NET_STATE (default
++# /var/lib/waydroid/.octets), one file per instance holding its octet. It has to be shared: each
++# instance owns a config dir, and a dir cannot show what the other instances took. The leading dot
++# keeps the directory from colliding with an instance slug ([a-z0-9-]).
++# Allocation is serialised with flock. Reading the neighbours and then writing was not atomic, so two
++# first starts of two new instances could pick one octet, and the loser's dnsmasq, run with
++# --bind-interfaces, failed to bind the duplicated gateway address: that guest got no DHCP at all.
++# Without flock this script refuses to run, it never races.
++set -eu
++
++STATE=${WAYDROID_NET_STATE:-/var/lib/waydroid/.octets}
++LO=241 HI=255
++
++die() { echo "net-octet: $*" >&2; exit 1; }
++valid() { case "$1" in ''|*[!a-z0-9-]*|-*) return 1 ;; esac; }
++
++cmd=alloc
++if [ "${1:-}" = free ]; then cmd=free; shift; fi
++name=${1:?usage: waydroid-net-octet.sh [free] <instance-name>}
++valid "$name" || die "bad instance name '$name' (want [a-z0-9-], not starting with '-')"
++
++mkdir -p "$STATE"
++command -v flock >/dev/null 2>&1 || die "flock not found (util-linux); refusing to allocate without a lock"
++exec 9>"$STATE/.lock"
++flock 9
++
++if [ "$cmd" = free ]; then rm -f "$STATE/$name"; exit 0; fi
++
++if [ -s "$STATE/$name" ]; then cat "$STATE/$name"; exit 0; fi
++
++used=" $(cat "$STATE"/* 2>/dev/null | tr '\n' ' ') "
++octet=$LO
++while [ "$octet" -le "$HI" ]; do
++    case " $used " in
++        *" $octet "*) ;;
++        *) printf '%s\n' "$octet" > "$STATE/$name"; echo "$octet"; exit 0 ;;
++    esac
++    octet=$((octet + 1))
++done
++
++die "no free octet in $LO..$HI for '$name' (cap: $((HI - LO + 1)) named instances; netns is the way out)"
+diff --git a/data/scripts/waydroid-net.sh b/data/scripts/waydroid-net.sh
+index 3ce3910..c0c8d9e 100755
+--- a/data/scripts/waydroid-net.sh
++++ b/data/scripts/waydroid-net.sh
+@@ -1,26 +1,39 @@
+ #!/bin/sh -
+ 
+-varrun="/run/waydroid-lxc"
+ varlib="/var/lib"
+ net_link_key="lxc.net.0.link"
+ case "$(lxc-info --version)" in [012].*) net_link_key="lxc.network.link" ;; esac
+-vnic=$(awk "\$1 == \"$net_link_key\" {print \$3}" /var/lib/waydroid/lxc/waydroid/config)
++: ${WAYDROID_LXC_CONFIG:=/var/lib/waydroid/lxc/waydroid/config}
++vnic=$(awk "\$1 == \"$net_link_key\" {print \$3}" "$WAYDROID_LXC_CONFIG")
+ : ${vnic:=waydroid0}
+ 
+-if [ "$vnic" != "waydroid0" ]; then
+-    echo "vnic is $vnic, bailing out"
+-    exit 0
+-else 
+-    echo "vnic is waydroid0"
+-fi
++# S1: per-instance networking. The third octet is allocated once per instance and persisted in state
++# shared by every instance, under a lock (waydroid-net-octet.sh). A name hash put two instances on one
++# subnet (measured ~18% chance for three names) and the second dnsmasq, run with --bind-interfaces,
++# silently failed to bind the duplicated gateway address: the guest got no DHCP at all.
++case "$vnic" in
++    waydroid0)
++        varrun="/run/waydroid-lxc"
++        OCT=240
++        ;;
++    waydroid-*)
++        varrun="/run/waydroid-lxc-$vnic"
++        OCT=$(sh "$(dirname "$0")/waydroid-net-octet.sh" "${vnic#waydroid-}") || exit 1
++        ;;
++    *)
++        echo "vnic $vnic is not a waydroid bridge, bailing out"
++        exit 0
++        ;;
++esac
++echo "vnic is $vnic"
+ 
+ USE_LXC_BRIDGE="true"
+ LXC_BRIDGE="${vnic}"
+-LXC_BRIDGE_MAC="00:16:3e:00:00:01"
+-LXC_ADDR="192.168.240.1"
++LXC_BRIDGE_MAC="00:16:3e:$(printf %02x $((OCT - 240))):00:01"
++LXC_ADDR="192.168.${OCT}.1"
+ LXC_NETMASK="255.255.255.0"
+-LXC_NETWORK="192.168.240.0/24"
+-LXC_DHCP_RANGE="192.168.240.2,192.168.240.254"
++LXC_NETWORK="192.168.${OCT}.0/24"
++LXC_DHCP_RANGE="192.168.${OCT}.2,192.168.${OCT}.254"
+ LXC_DHCP_MAX="253"
+ LXC_DHCP_CONFILE=""
+ LXC_DHCP_PING="true"
+@@ -149,7 +162,16 @@ start() {
+     set -e
+ 
+     # set up the lxc network
+-    [ ! -d /sys/class/net/${LXC_BRIDGE} ] && ip link add dev ${LXC_BRIDGE} type bridge
++    if [ -d /sys/class/net/${LXC_BRIDGE} ]; then
++        cur=$(ip -4 -o addr show dev ${LXC_BRIDGE} 2>/dev/null | awk '{print $4; exit}')
++        if [ -n "$cur" ] && [ "${cur%/*}" != "$LXC_ADDR" ]; then
++            echo "bridge ${LXC_BRIDGE} holds ${cur}, want ${LXC_ADDR}: instance name collision" >&2
++            exit 1
++        fi
++        stop force || true
++    else
++        ip link add dev ${LXC_BRIDGE} type bridge
++    fi
+     echo 1 > /proc/sys/net/ipv4/ip_forward
+     echo 0 > /proc/sys/net/ipv6/conf/${LXC_BRIDGE}/accept_dad || true
+ 
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index 6e088bb..90a8654 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -119,7 +119,7 @@ def start(args):
+     _container_manager = DbusContainerManager(mainloop, dbus.SystemBus(), '/ContainerManager', args)
+ 
+     try:
+-        _name = dbus.service.BusName("id.waydro.Container", dbus.SystemBus(), do_not_queue=True)
++        _name = dbus.service.BusName("id.waydro.Container" + tools.config.defaults.get("instance_suffix", ""), dbus.SystemBus(), do_not_queue=True)
+     except dbus.exceptions.NameExistsException:
+         logging.error("Container service is already running")
+         return
+@@ -164,7 +164,8 @@ def do_start(args, session):
+     # Networking
+     command = [tools.config.tools_src +
+                "/data/scripts/waydroid-net.sh", "start"]
+-    tools.helpers.run.user(args, command)
++    tools.helpers.run.user(args, command,
++                           env={"WAYDROID_LXC_CONFIG": tools.config.defaults["lxc"] + "/" + tools.config.defaults["container_name"] + "/config"})
+ 
+     # Sensors
+     if which("waydroid-sensord"):
+@@ -204,7 +205,7 @@ def do_start(args, session):
+     # Create session-specific LXC config file
+     helpers.lxc.generate_session_lxc_config(args, session)
+     # Backwards compatibility
+-    with open(tools.config.defaults["lxc"] + "/waydroid/config") as f:
++    with open(tools.config.defaults["lxc"] + "/" + tools.config.defaults["container_name"] + "/config") as f:
+         if "config_session" not in f.read():
+             helpers.mount.bind(args, session["waydroid_data"],
+                                tools.config.defaults["data"])
+@@ -237,7 +238,8 @@ def stop(args, quit_session=True):
+         # Networking
+         command = [tools.config.tools_src +
+                    "/data/scripts/waydroid-net.sh", "stop"]
+-        tools.helpers.run.user(args, command, check=False)
++        tools.helpers.run.user(args, command, check=False,
++                               env={"WAYDROID_LXC_CONFIG": tools.config.defaults["lxc"] + "/" + tools.config.defaults["container_name"] + "/config"})
+ 
+         #TODO: remove NFC hacks
+         if which("start"):
+diff --git a/tools/helpers/net.py b/tools/helpers/net.py
+index a4614e8..10081d1 100644
+--- a/tools/helpers/net.py
++++ b/tools/helpers/net.py
+@@ -4,6 +4,7 @@
+ import tools.helpers.run
+ import logging
+ import re
++import tools.config
+ from contextlib import suppress
+ from shutil import which
+ 
+@@ -39,8 +40,9 @@ def adb_disconnect(args):
+ 
+ def get_device_ip_address():
+     # The IP address is queried from the DHCP lease file.
++    bridge = tools.config.defaults.get("bridge", "waydroid0")
+     with suppress(IOError):
+-        with open("/var/lib/misc/dnsmasq.waydroid0.leases") as f:
++        with open("/var/lib/misc/dnsmasq.{}.leases".format(bridge)) as f:
+             match = re.search(r"(\d{1,3}\.){3}\d{1,3}\s", f.read())
+             if match:
+                 return match.group().strip()
