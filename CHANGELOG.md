@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Mesa bundles no longer inherit `nvidia_*` keys from the base cfg or write NVIDIA
+  defaults: the runtime reads its own `runtime.toml` family and leaves Mesa instances
+  on the stock renderer. The fix is in `blackdroid-patches-0.1.1`; 0.1.0 stays immutable.
+
 - Add `CONTRIBUTING.md`, a patch proposal issue form and a pull request template for
   external patch proposals.
 

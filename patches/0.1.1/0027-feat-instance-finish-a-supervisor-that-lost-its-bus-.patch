@@ -1,0 +1,147 @@
+From 0a5a734942e074f6f61a0d02f3f2ed4043cd05a2 Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Sun, 8 Nov 2026 10:54:27 +0500
+Subject: [PATCH 27/31] feat(instance): finish a supervisor that lost its bus
+ name
+
+A container start records its pid and /proc start time in .supervisor and
+clears the marker on exit. The next start finishes that process only when it
+is still alive and its D-Bus name is not owned. A live owner is never
+signalled, a recycled pid and a zombie are not mistaken for the supervisor,
+and an unreadable bus means assume a live owner.
+
+This handles the process side of a stale supervisor; binderfs cleanup
+handles the device side, so a named start no longer needs an external reaper.
+
+Feature: supervisor-marker
+---
+ tools/actions/container_manager.py | 101 ++++++++++++++++++++++++++++-
+ 1 file changed, 100 insertions(+), 1 deletion(-)
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index c3c471b..18b5f2f 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -6,6 +6,7 @@ import logging
+ import os
+ import glob
+ import signal
++import time
+ import tools.config
+ from contextlib import suppress
+ from shutil import which
+@@ -105,7 +106,101 @@ def set_permissions(args, perm_list=None, mode="777"):
+     for path in perm_list:
+         chmod(path, mode)
+ 
++SUPERVISOR_MARKER = ".supervisor"
++
++
++def _supervisor_marker_path(args):
++    return os.path.join(args.work, SUPERVISOR_MARKER)
++
++
++def _proc_start_time(pid):
++    """Field 22 of /proc/<pid>/stat, or None when the process is gone or a zombie.
++
++    The start time makes a pid unique across reuse: a marker that names a recycled pid
++    must not turn into a kill of an unrelated process.
++    """
++    try:
++        with open("/proc/{}/stat".format(pid)) as f:
++            state, *rest = f.read().rsplit(")", 1)[1].split()
++        if state == "Z":
++            return None
++        return rest[18]
++    except (OSError, IndexError):
++        return None
++
++
++def _read_supervisor_marker(args):
++    try:
++        with open(_supervisor_marker_path(args)) as f:
++            pid, started = f.read().split()
++        return int(pid), started
++    except (OSError, ValueError):
++        return None
++
++
++def _write_supervisor_marker(args, pid):
++    started = _proc_start_time(pid)
++    if started is None:
++        return
++    with open(_supervisor_marker_path(args), "w") as f:
++        f.write("{} {}\n".format(pid, started))
++
++
++def _remove_supervisor_marker(args):
++    with suppress(OSError):
++        os.remove(_supervisor_marker_path(args))
++
++
++def _bus_owned(bus):
++    """Assume a live owner when the bus cannot be asked: never kill on doubt."""
++    try:
++        return dbus.SystemBus().name_has_owner(bus)
++    except dbus.exceptions.DBusException:
++        return True
++
++
++def _kill_stale_supervisor(pid, started):
++    """SIGTERM, then SIGKILL, but only while the pid still has the same start time."""
++    for sig in (signal.SIGTERM, signal.SIGKILL):
++        if _proc_start_time(pid) != started:
++            return True
++        with suppress(ProcessLookupError, PermissionError):
++            os.kill(pid, sig)
++        for _ in range(20):
++            time.sleep(0.1)
++            if _proc_start_time(pid) != started:
++                return True
++    return _proc_start_time(pid) != started
++
++
++def reap_stale_supervisor(args, bus_owned=None):
++    """Finish a supervisor that no longer owns its D-Bus name.
++
++    A crash can leave the container process behind after its bus connection is gone. The
++    marker records the pid and its start time, so a recycled pid is never touched, and a
++    process that still owns the name is never killed: the name registration just below
++    refuses a second supervisor.
++    """
++    marker = _read_supervisor_marker(args)
++    if marker is None:
++        return
++    pid, started = marker
++    if pid == os.getpid() or _proc_start_time(pid) != started:
++        _remove_supervisor_marker(args)
++        return
++    owned = bus_owned or _bus_owned
++    bus = "id.waydro.Container" + tools.config.defaults.get("instance_suffix", "")
++    if owned(bus):
++        return
++    logging.info("terminating stale supervisor %s (service %s is not owned)", pid, bus)
++    if _kill_stale_supervisor(pid, started):
++        _remove_supervisor_marker(args)
++    else:
++        logging.warning("stale supervisor %s did not exit", pid)
++
++
+ def start(args):
++    reap_stale_supervisor(args)
+     mainloop = GLib.MainLoop()
+ 
+     def sigint_handler(data):
+@@ -125,7 +220,11 @@ def start(args):
+         logging.error("Container service is already running")
+         return
+ 
+-    mainloop.run()
++    _write_supervisor_marker(args, os.getpid())
++    try:
++        mainloop.run()
++    finally:
++        _remove_supervisor_marker(args)
+ 
+     if initializer.worker_thread is not None:
+         initializer.worker_thread.kill()

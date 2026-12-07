@@ -10,9 +10,9 @@ Hash-verified Waydroid runtime bundles and the source patches behind them for
 
 ```sh
 bdroid runtime list --available
-bdroid runtime download blackdroid-nvidia-0.1.0
-bdroid runtime install blackdroid-nvidia-0.1.0
-bdroid runtime default blackdroid-nvidia-0.1.0
+bdroid runtime download blackdroid-nvidia-0.1.1
+bdroid runtime install blackdroid-nvidia-0.1.1
+bdroid runtime default blackdroid-nvidia-0.1.1
 ```
 
 `download` is unprivileged and fills `~/.local/share/bdroid/cache/runtimes`; `install` is the
@@ -58,34 +58,34 @@ Inside a source archive, `sha256sum -c SHA256SUMS` checks the patch-set files th
 ## Source and patches
 
 The patch set for the current release is in
-[`patches/0.1.0/`](patches/0.1.0/):
+[`patches/0.1.1/`](patches/0.1.1/):
 
 | | |
 |---|---|
-| Set | `blackdroid-patches-0.1.0` |
+| Set | `blackdroid-patches-0.1.1` |
 | Waydroid | 1.6.3 |
 | Base | `a33a5c0b31d89d6ce687381104b30aff4dd2d330` |
 | Precondition | waydroid-nvidia 0.2.0 integration patch |
 | Series | 31 patches in `set.toml` order |
-| Tree | `3e15dde6cc1c20aa19a5fcad58286185dd55d008` |
+| Tree | `cc9fd19e4d67031a7dfb4fff46871b30e6e9deeb` |
 
 Both bundles are built from that tree. Rebuild and check it from the set directory:
 
 ```sh
-./patches/0.1.0/rebuild.sh
+./patches/0.1.1/rebuild.sh
 ```
 
 The script clones Waydroid at the recorded base, applies the precondition and the series, and
 checks the tree. It repeats the check with the squashed patch. See
-[`patches/0.1.0/README.md`](patches/0.1.0/README.md) for the feature table and the manual
+[`patches/0.1.1/README.md`](patches/0.1.1/README.md) for the feature table and the manual
 commands, and [`docs/patch-policy.md`](docs/patch-policy.md) for the immutability rules, the
 meaning of feature IDs and how to propose a patch.
 
 To rebuild the runtime bundles from that tree:
 
 ```sh
-./patches/0.1.0/rebuild.sh --tree /tmp/waydroid-0.1.0
-./scripts/build-bundle.py --tree /tmp/waydroid-0.1.0 --set patches/0.1.0 --out /tmp/runtime-release
+./patches/0.1.1/rebuild.sh --tree /tmp/waydroid-0.1.1
+./scripts/build-bundle.py --tree /tmp/waydroid-0.1.1 --set patches/0.1.1 --out /tmp/runtime-release
 ```
 
 The second command writes both families, their deterministic archives and `runtimes.toml`.
@@ -98,7 +98,7 @@ Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before proposing a patch. A published 
 immutable; a change targets the next set and goes through the
 [patch proposal form](.github/ISSUE_TEMPLATE/patch-proposal.yml) and the
 [pull request template](.github/PULL_REQUEST_TEMPLATE.md). Do not edit
-`patches/0.1.0/` in place.
+`patches/0.1.1/` in place.
 
 The bundles do not contain the patch files. Keeping one source artifact per release avoids
 duplicating the same set in both families and leaves the tested archive hashes untouched.
