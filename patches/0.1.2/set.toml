@@ -5,9 +5,9 @@ waydroid_version = "1.6.3"
 base = "a33a5c0b31d89d6ce687381104b30aff4dd2d330"
 source = "https://github.com/waydroid/waydroid.git"
 precondition = "0000-wdn-nvidia-integration.patch"
-tree = "b0b8c32f6260061c073818cd42ee023b4559b1d4"
+tree = "e97d92453c1d9d23fd93078bc12a41382218fa88"
 squashed = "blackdroid-patches-0.1.2.patch"
-wdn_version = "0.2.0"
+wdn_version = "0.4.0"
 
 [[series]]
 file = "0001-feat-instance-add-n-NAME-with-single-point-instance-.patch"
@@ -198,3 +198,7 @@ requires = "tools/helpers/lxc.py"
 [[series]]
 file = "0032-fix-nvidia-read-the-gated-vendor-state-from-the-pri.patch"
 feature = "private-vendor-state"
+
+[[series]]
+file = "0033-fix-images-prefer-the-private-root-s-deployed-ima.patch"
+feature = "private-images"

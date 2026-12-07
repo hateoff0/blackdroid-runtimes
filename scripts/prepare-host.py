@@ -34,40 +34,40 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-VERSION = "0.2.0"
-TAG = "v0.2.0"
+VERSION = "0.4.0"
+TAG = "v0.4.0"
 URL = "https://github.com/Shiro836/waydroid-nvidia"
 
 ASSETS = {
     "host": (
         f"waydroid-nvidia-host-x86_64-{TAG}.tar.zst",
-        "99d2814242e140d5ea91d3c23f4494500f3176e88746076ddae85a51d7d320b3",
+        "a228fc3dc20bb7740bcc3f5c08da11d2c60117e9bb66a637f13261d687362f5f",
     ),
     "guest-android": (
         f"waydroid-nvidia-guest-android-x86_64-{TAG}.tar.zst",
-        "7b57a74940bb1e5db1056a0154d2875f3b498eb6ab645665f6f6e90869f906b7",
+        "6c2546ef10b08ddfb2b97ee134a08baf20f06003550b78e70d6d21694c4fbb03",
     ),
     "guest-prebuilts": (
         f"waydroid-nvidia-guest-prebuilts-{TAG}.tar.zst",
-        "7dd098c01e00159da66b3249872d48773bd3449aaae77eac23ab91fcabe3cedc",
+        "afcd878dfe17f822205aa1803a47b71e198271f9dbec4a7c7e917ac56b746290",
     ),
     "native": (
         f"waydroid-nvidia-native-x86_64-{TAG}.tar.zst",
-        "33c9f75fa216c53828e93e8fb2a4e63562e3ab27b24c81268879ee48390fccf8",
+        "b6ee503c77518e2723258f0cb9c859a281f7082cae559adcca01cc603974c48a",
     ),
     "vendor": (
         f"waydroid-nvidia-vendor-x86_64-{TAG}.zip",
-        "692a0eeb45c288492f66ddba5b77ea15f00f88eca5354b048ec4b1e752aee29b",
+        "c489995c0f079f4202571ccc7913909536161b80c807c19723940a0920a8e56d",
     ),
     "vendor-ota": (
         f"waydroid-nvidia-vendor-ota-{TAG}.json",
-        "2940a04d71ba26e32f85ec7223b19344a89cb9ecaafde4a715aaf9cff4ee3c60",
+        "24c2a1e6cc11987a2a9acc716f6a6c069d0399b24c64f25aa5d297cdc0655d79",
     ),
 }
 SOURCE = (
     f"waydroid-nvidia-{VERSION}.tar.gz",
     f"{URL}/archive/refs/tags/{TAG}.tar.gz",
-    "b643aa267e786c10d031a4d8bd89d37da7fc696bb2c43d633c37126a263b8545",
+    "97aba82ba3b77952d1ba65a060a00e631f92b0dbca93df0c729551195a1e635f",
 )
 
 # install-native.sh's list, minus dev/source-native and dev/driver-mode: the
@@ -80,8 +80,7 @@ NATIVE_FILES = (
     "nvidia-prolapse/shim/tools/import-census.py",
     "nvidia-prolapse/shim/dispositions.tsv",
     "nvidia-prolapse/shim/dispositions-x86.tsv",
-    "nvidia-prolapse/media/stage-odm.sh",
-    "nvidia-prolapse/media/test/validate_xml.py",
+    "tools/driver_source.py",
 )
 GUEST_LIBS = (
     "vendor/lib/hw/vulkan.virtio.so",
@@ -318,6 +317,13 @@ def verify_release(release: Path) -> None:
     bad = [name for name, digest in shim.items() if sha256(release / name) != digest]
     if bad:
         raise BuildError(f"{len(bad)} glibc-shim files fail their sha256 (first {bad[0]})")
+    driver = record.get("driver_files") or {}
+    have_driver = {str(p.relative_to(release)) for p in (release / "driver").rglob("*") if p.is_file()}
+    if have_driver != set(driver):
+        raise BuildError(f"driver files differ from BUILD-RECORD.json: {sorted(have_driver ^ set(driver))[:5]}")
+    bad = [name for name, digest in driver.items() if sha256(release / name) != digest]
+    if bad:
+        raise BuildError(f"{len(bad)} driver files fail their sha256 (first {bad[0]})")
 
 
 def install_tree(source: Path, destination: Path) -> None:
@@ -329,12 +335,6 @@ def install_tree(source: Path, destination: Path) -> None:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
         dst.chmod(0o755 if relative.endswith((".py", ".sh")) or relative.startswith("nvidia-prolapse/shim/tools/") else 0o644)
-    for src in sorted((source / "nvidia-prolapse/media/odm").rglob("*")):
-        if src.is_file():
-            dst = destination / "nvidia-prolapse/media/odm" / src.relative_to(source / "nvidia-prolapse/media/odm")
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-            dst.chmod(0o644)
 
 
 def build(arguments: argparse.Namespace) -> None:
@@ -388,6 +388,9 @@ def build(arguments: argparse.Namespace) -> None:
         release.mkdir(parents=True)
         subprocess.run(["tar", "--zstd", "-xf", str(assets["native"]), "-C", str(release)], check=True)
         verify_release(release)
+        # driver_source.checkout(): a packaged install runs the gate against release/driver.
+        (native / "PACKAGED").write_text(f"waydroid-nvidia packaged install {TAG}\n")
+        (native / "PACKAGED").chmod(0o644)
         for path in release.rglob("*"):
             if path.is_dir():
                 path.chmod(0o755)
@@ -411,7 +414,7 @@ def build(arguments: argparse.Namespace) -> None:
         rel = path.relative_to(out).as_posix()
         exec_ = path.is_file() and (
             path.suffix in (".py", ".sh")
-            or rel.startswith(("native/release/gate/bin/", "native/release/payload/odm/bin/hw/"))
+            or rel.startswith(("guest/system/bin/", "native/release/gate/bin/", "native/release/payload/odm/bin/hw/"))
             or rel in ("virgl_test_server", "virgl_render_server", "libvirglrenderer.so.1")
         )
         path.chmod(0o755 if path.is_dir() or exec_ else 0o644)

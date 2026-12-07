@@ -1249,7 +1249,7 @@ index eb97123..09d4c21 100644
          else:
              logging.info("Upgrade refused because Waydroid was configured to load pre-installed image from {}.".format(args.images_path))
 diff --git a/tools/config/__init__.py b/tools/config/__init__.py
-index 8fce3be..6dcf417 100644
+index 8fce3be..95c3e36 100644
 --- a/tools/config/__init__.py
 +++ b/tools/config/__init__.py
 @@ -1,5 +1,6 @@
@@ -1267,7 +1267,7 @@ index 8fce3be..6dcf417 100644
  
  #
  # Exported variables (internal configuration)
-@@ -28,9 +30,13 @@ config_keys = ["arch",
+@@ -28,13 +30,20 @@ config_keys = ["arch",
  # Config file/commandline default values
  # $WORK gets replaced with the actual value for args.work (which may be
  # overridden on the commandline)
@@ -1282,7 +1282,14 @@ index 8fce3be..6dcf417 100644
      "vendor_type": "MAINLINE",
      "system_datetime": "0",
      "vendor_datetime": "0",
-@@ -84,3 +90,38 @@ channels_config_keys = ["system_channel",
+     "preinstalled_images_paths": [
++        # The private root's deployment is the product's image store: a stock host's
++        # packaged images must not override the vendor image its GPU mode gated.
++        WORK_ROOT + "/images",
+         "/etc/waydroid-extra/images",
+         "/usr/share/waydroid-extra/images",
+     ],
+@@ -84,3 +93,38 @@ channels_config_keys = ["system_channel",
                          "vendor_channel",
                          "rom_type",
                          "system_type"]
