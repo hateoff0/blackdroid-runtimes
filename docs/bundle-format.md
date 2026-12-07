@@ -19,8 +19,8 @@ There are no symlinks, no `..` components and no absolute paths. `waydroid/` is 
 tree the family boots. An `nvidia` bundle also carries `host/`: the waydroid-nvidia tools,
 guest files, release bundle and vendor image that rootd runs for the NVIDIA modes. It is
 assembled by `scripts/prepare-host.py` from a pinned waydroid-nvidia release. A legacy
-nvidia bundle without `host/` stays valid, but only Mesa runs from it; the daemon refuses an
-NVIDIA mode and names the missing payload. The two families (`mesa`, `nvidia`) share the
+nvidia bundle without `host/` stays installable, but the daemon refuses every NVIDIA mode and
+names the missing payload. The two families (`mesa`, `nvidia`) share the
 same Waydroid tree; they differ in `runtime.toml` and in `host/`.
 
 ## `runtime.toml`
