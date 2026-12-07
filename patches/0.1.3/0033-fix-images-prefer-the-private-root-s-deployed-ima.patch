@@ -1,0 +1,26 @@
+From bf3c1f082a70a0f79a649a4da668303fb4931f06 Mon Sep 17 00:00:00 2001
+From: blackdroid <rebuild@blackdroid.invalid>
+Date: Mon, 7 Dec 2026 16:56:39 +0500
+Subject: [PATCH] fix(images): prefer the private root's deployed images
+
+---
+ tools/config/__init__.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/tools/config/__init__.py b/tools/config/__init__.py
+index 6dcf417..95c3e36 100644
+--- a/tools/config/__init__.py
++++ b/tools/config/__init__.py
+@@ -41,6 +41,9 @@ defaults = {
+     "system_datetime": "0",
+     "vendor_datetime": "0",
+     "preinstalled_images_paths": [
++        # The private root's deployment is the product's image store: a stock host's
++        # packaged images must not override the vendor image its GPU mode gated.
++        WORK_ROOT + "/images",
+         "/etc/waydroid-extra/images",
+         "/usr/share/waydroid-extra/images",
+     ],
+-- 
+2.56.1
+

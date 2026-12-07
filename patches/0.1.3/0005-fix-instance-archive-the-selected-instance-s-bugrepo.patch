@@ -1,0 +1,37 @@
+From f0674263c1ee75b474158a9f93a6764a0fead044 Mon Sep 17 00:00:00 2001
+From: spike <spike@local>
+Date: Fri, 23 Oct 2026 08:16:01 +0500
+Subject: [PATCH 05/31] fix(instance): archive the selected instance's
+ bugreport
+
+Five paths in the bugreport action were hardcoded to /var/lib/waydroid, so
+`waydroid -n inst2 bugreport` packed the default instance's config, log,
+properties and LXC directory. The action now uses the instance-scoped
+args.log, args.config, args.work and defaults["lxc"] paths.
+
+Feature: bugreport-instance
+---
+ tools/actions/bugreport.py | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/tools/actions/bugreport.py b/tools/actions/bugreport.py
+index fa398d9..81f6218 100644
+--- a/tools/actions/bugreport.py
++++ b/tools/actions/bugreport.py
+@@ -123,11 +123,11 @@ Waydroid will collect logs for up to 5 minutes. You may interrupt this operation
+     try:
+         with tarfile.open(TARBALL, "w:xz", preset=9) as tar:
+             files = [
+-                "/var/lib/waydroid/waydroid.log",
+-                "/var/lib/waydroid/waydroid.cfg",
+-                "/var/lib/waydroid/waydroid_base.prop",
+-                "/var/lib/waydroid/waydroid.prop",
+-                "/var/lib/waydroid/lxc",
++                args.log,
++                args.config,
++                args.work + "/waydroid_base.prop",
++                args.work + "/waydroid.prop",
++                tools.config.defaults["lxc"],
+             ] + logfiles
+ 
+             for f in files:

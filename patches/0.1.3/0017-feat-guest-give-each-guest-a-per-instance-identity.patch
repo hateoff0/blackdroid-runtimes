@@ -1,0 +1,41 @@
+From e69a2792b9bb24116e45574c2f59938100ac9bda Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Thu, 5 Nov 2026 20:18:54 +0500
+Subject: [PATCH 17/31] feat(guest): give each guest a per-instance identity
+
+Every guest reported the same ro.product.waydroid.name, so ADB,
+notifications and the UI could not tell instances apart. A named guest now
+gets ro.product.waydroid.name=<name> and ro.waydroid.instance=<name>; the
+default instance keeps the stock host-derived values.
+
+Feature: guest-identity
+---
+ tools/helpers/lxc.py | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index 8574f6d..5201026 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -514,7 +514,11 @@ def make_base_props(args):
+     if args.vendor_type == "MAINLINE":
+         props.append("ro.vndk.lite=true")
+ 
++    instance = tools.config.defaults.get("instance", "default")
+     for product in ["brand", "device", "manufacturer", "model", "name"]:
++        # A named guest is its own device; the default keeps the stock host-derived name.
++        if instance != "default" and product == "name":
++            continue
+         prop_product = tools.helpers.props.host_get(
+             args, "ro.product.vendor." + product)
+         if prop_product != "":
+@@ -526,6 +530,9 @@ def make_base_props(args):
+                     if f_value != "":
+                         props.append("ro.product.waydroid." +
+                                      product + "=" + f_value)
++    if instance != "default":
++        props.append("ro.product.waydroid.name=" + instance)
++        props.append("ro.waydroid.instance=" + instance)
+ 
+     prop_fp = tools.helpers.props.host_get(args, "ro.vendor.build.fingerprint")
+     if prop_fp != "":

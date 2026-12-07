@@ -1,0 +1,112 @@
+From 89d51fd206f8731dbfd6a7ae25a9c65227287019 Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Sat, 7 Nov 2026 00:14:56 +0500
+Subject: [PATCH 24/31] fix(config): serialise instance config updates
+
+init, upgrade and the AIDL protocol write can load the same config, change
+keys and save it; two concurrent writers could each write back the other's
+stale copy. Take a per-instance flock beside the config for the
+read-modify-write window. The kernel releases it if a process dies, and
+different instances use different lock files.
+
+Feature: config-lock
+---
+ tools/actions/initializer.py |  4 ++++
+ tools/actions/upgrader.py    |  4 ++++
+ tools/config/__init__.py     |  1 +
+ tools/config/lock.py         | 28 ++++++++++++++++++++++++++++
+ tools/helpers/protocol.py    |  4 ++++
+ 5 files changed, 41 insertions(+)
+ create mode 100644 tools/config/lock.py
+
+diff --git a/tools/actions/initializer.py b/tools/actions/initializer.py
+index d73998f..374b085 100644
+--- a/tools/actions/initializer.py
++++ b/tools/actions/initializer.py
+@@ -167,6 +167,10 @@ def setup_config(args):
+     return True
+ 
+ def init(args):
++    with tools.config.instance_lock(args):
++        _init(args)
++
++def _init(args):
+     if is_initialized(args) and not args.force:
+         logging.info("Already initialized")
+ 
+diff --git a/tools/actions/upgrader.py b/tools/actions/upgrader.py
+index 7334d84..09d4c21 100644
+--- a/tools/actions/upgrader.py
++++ b/tools/actions/upgrader.py
+@@ -32,6 +32,10 @@ def migration(args):
+         logging.debug("Error during migration: %s", e)
+ 
+ def upgrade(args):
++    with tools.config.instance_lock(args):
++        _upgrade(args)
++
++def _upgrade(args):
+     get_config(args)
+     # S1: a named instance's cfg inherits [properties] keys the driver mode derives (the base
+     # instance's setup wrote them there), and 'upgrade -o' regenerates waydroid_base.prop from this
+diff --git a/tools/config/__init__.py b/tools/config/__init__.py
+index 97dd13b..6dcf417 100644
+--- a/tools/config/__init__.py
++++ b/tools/config/__init__.py
+@@ -9,6 +9,7 @@ import pwd
+ #
+ from tools.config.load import load, load_channels
+ from tools.config.save import save
++from tools.config.lock import instance_lock
+ 
+ #
+ # Exported variables (internal configuration)
+diff --git a/tools/config/lock.py b/tools/config/lock.py
+new file mode 100644
+index 0000000..1337689
+--- /dev/null
++++ b/tools/config/lock.py
+@@ -0,0 +1,28 @@
++# Copyright 2021 Erfan Abdi
++# SPDX-License-Identifier: GPL-3.0-or-later
++import contextlib
++import fcntl
++import logging
++import os
++
++
++@contextlib.contextmanager
++def instance_lock(args):
++    """Serialise the read-modify-write of one instance's waydroid.cfg.
++
++    init and upgrade load the cfg, change keys and save it; two of them at once could each
++    write back the other's stale copy. The lock sits next to the cfg, so it is per instance
++    (a named instance has its own work dir), and the kernel releases it if a process dies.
++    """
++    path = args.config + ".lock"
++    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
++    try:
++        try:
++            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        except BlockingIOError:
++            logging.info("Waiting for the cfg lock %s (another init/upgrade is writing it)", path)
++            fcntl.flock(fd, fcntl.LOCK_EX)
++        yield
++    finally:
++        fcntl.flock(fd, fcntl.LOCK_UN)
++        os.close(fd)
+diff --git a/tools/helpers/protocol.py b/tools/helpers/protocol.py
+index 9529705..3abbbde 100644
+--- a/tools/helpers/protocol.py
++++ b/tools/helpers/protocol.py
+@@ -4,6 +4,10 @@ import logging
+ 
+ # Call me with rootfs mounted!
+ def set_aidl_version(args):
++    with tools.config.instance_lock(args):
++        _set_aidl_version(args)
++
++def _set_aidl_version(args):
+     cfg = tools.config.load(args)
+     android_api = 0
+     try:

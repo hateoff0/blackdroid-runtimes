@@ -1,0 +1,199 @@
+From 9d251ec3bc28f94016abfa80e0e2d46312fa9e05 Mon Sep 17 00:00:00 2001
+From: spike <spike@local>
+Date: Wed, 28 Oct 2026 21:13:47 +0500
+Subject: [PATCH 12/31] feat(instance): allow a private Waydroid root
+
+WAYDROID_ROOT moves all root-owned state under a private prefix while the
+stock paths remain the default. The config defaults, the image helper, the
+LXC guest mounts, the nvidia-native roots and the network scripts all derive
+their paths from it, so a product deployment can keep its own root without
+sharing /var/lib/waydroid.
+
+Feature: private-root
+---
+ data/scripts/waydroid-net-octet.sh |  2 +-
+ data/scripts/waydroid-net.sh       |  2 +-
+ tools/config/__init__.py           |  8 ++++++--
+ tools/helpers/images.py            |  2 +-
+ tools/helpers/lxc.py               | 27 ++++++++++++++++-----------
+ tools/helpers/nvidia_native.py     | 15 ++++++++-------
+ 6 files changed, 33 insertions(+), 23 deletions(-)
+
+diff --git a/data/scripts/waydroid-net-octet.sh b/data/scripts/waydroid-net-octet.sh
+index 459a55c..546836f 100755
+--- a/data/scripts/waydroid-net-octet.sh
++++ b/data/scripts/waydroid-net-octet.sh
+@@ -12,7 +12,7 @@
+ # Without flock this script refuses to run, it never races.
+ set -eu
+ 
+-STATE=${WAYDROID_NET_STATE:-/var/lib/waydroid/.octets}
++STATE=${WAYDROID_NET_STATE:-${WAYDROID_ROOT:-/var/lib/waydroid}/.octets}
+ LO=241 HI=255
+ 
+ die() { echo "net-octet: $*" >&2; exit 1; }
+diff --git a/data/scripts/waydroid-net.sh b/data/scripts/waydroid-net.sh
+index 34044f2..4209d73 100755
+--- a/data/scripts/waydroid-net.sh
++++ b/data/scripts/waydroid-net.sh
+@@ -3,7 +3,7 @@
+ varlib="/var/lib"
+ net_link_key="lxc.net.0.link"
+ case "$(lxc-info --version)" in [012].*) net_link_key="lxc.network.link" ;; esac
+-: ${WAYDROID_LXC_CONFIG:=/var/lib/waydroid/lxc/waydroid/config}
++: ${WAYDROID_LXC_CONFIG:=${WAYDROID_ROOT:-/var/lib/waydroid}/lxc/waydroid/config}
+ vnic=$(awk "\$1 == \"$net_link_key\" {print \$3}" "$WAYDROID_LXC_CONFIG")
+ : ${vnic:=waydroid0}
+ 
+diff --git a/tools/config/__init__.py b/tools/config/__init__.py
+index 07259f0..789d05d 100644
+--- a/tools/config/__init__.py
++++ b/tools/config/__init__.py
+@@ -28,9 +28,13 @@ config_keys = ["arch",
+ # Config file/commandline default values
+ # $WORK gets replaced with the actual value for args.work (which may be
+ # overridden on the commandline)
++# WAYDROID_ROOT lets a private runtime bundle keep all root-owned state under
++# its own prefix (the product uses /var/lib/bdroid); unset keeps stock paths.
++WORK_ROOT = os.environ.get("WAYDROID_ROOT", "/var/lib/waydroid").rstrip("/") or "/var/lib/waydroid"
+ defaults = {
+     "arch": "arm64",
+-    "work": "/var/lib/waydroid",
++    "work": WORK_ROOT,
++    "base_work": WORK_ROOT,
+     "vendor_type": "MAINLINE",
+     "system_datetime": "0",
+     "vendor_datetime": "0",
+@@ -93,7 +97,7 @@ def set_instance(name="default"):
+     defaults["bridge"] = "waydroid0" if name == "default" else "waydroid" + sfx
+     defaults["instance_suffix"] = sfx
+     if name != "default":
+-        defaults["work"] = "/var/lib/waydroid/" + name
++        defaults["work"] = WORK_ROOT + "/" + name
+         for key, path in (("rootfs", "/rootfs"), ("overlay", "/overlay"),
+                           ("overlay_rw", "/overlay_rw"), ("overlay_work", "/overlay_work"),
+                           ("data", "/data"), ("lxc", "/lxc"),
+diff --git a/tools/helpers/images.py b/tools/helpers/images.py
+index 9869e21..65c145c 100644
+--- a/tools/helpers/images.py
++++ b/tools/helpers/images.py
+@@ -23,7 +23,7 @@ def sha256sum(f):
+ 
+ # Base-instance cfg keys that describe where the shared images came from.
+ OTA_KEYS = ("system_ota", "vendor_ota", "system_datetime", "vendor_datetime", "vendor_type")
+-BASE_CFG_PATH = "/var/lib/waydroid/waydroid.cfg"
++BASE_CFG_PATH = os.path.join(tools.config.defaults["base_work"], "waydroid.cfg")
+ 
+ def shared_with_base(args):
+     """A named instance shares the base instance's system.img/vendor.img (config.set_instance keeps
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index 8c84038..0002579 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -166,7 +166,7 @@ def generate_nodes_lxc_config(args):
+             venus_dir = os.path.dirname(venus_socket)
+             nodes.append("lxc.mount.entry = {} dev/venus none rbind,create=dir 0 0".format(venus_dir))
+         if cfg["waydroid"].get("nvidia_guest_layout") == "2":
+-            guest_root = "/var/lib/waydroid/nv/guest"
++            guest_root = tools.config.defaults["base_work"] + "/nv/guest"
+             guest_files = (
+                 "vendor/lib/hw/vulkan.virtio.so",
+                 "vendor/lib/egl/libEGL_angle.so",
+@@ -188,18 +188,23 @@ def generate_nodes_lxc_config(args):
+                         guest_root, guest_file, guest_file))
+         elif native:
+             raise OSError("NVIDIA native mode reuses ANGLE, hwcomposer and surfaceflinger from "
+-                          "/var/lib/waydroid/nv/guest and needs nvidia_guest_layout = 2 in "
+-                          "waydroid.cfg (provisioned by waydroid-nvidia-setup)")
++                          "{}/nv/guest and needs nvidia_guest_layout = 2 in "
++                          "waydroid.cfg (provisioned by waydroid-nvidia-setup)".format(
++                              tools.config.defaults["base_work"]))
+         else:
+             # Compatibility with installations provisioned before the dual-ABI
+             # guest layout. The next setup run migrates them atomically.
+-            nodes.append("lxc.mount.entry = /var/lib/waydroid/overlay/vendor/lib64/hw/vulkan.virtio.so vendor/lib64/hw/vulkan.virtio.so none rbind,create=file 0 0")
+-            nodes.append("lxc.mount.entry = /var/lib/waydroid/nv/libgbm_mesa_wrapper.so vendor/lib64/libgbm_mesa_wrapper.so none rbind,create=file 0 0")
+-            nodes.append("lxc.mount.entry = /var/lib/waydroid/nv/hwcomposer.waydroid.so vendor/lib64/hw/hwcomposer.waydroid.so none rbind,create=file 0 0")
+-            nodes.append("lxc.mount.entry = /var/lib/waydroid/nv/libEGL_angle.so vendor/lib64/egl/libEGL_angle.so none rbind,create=file 0 0")
+-            nodes.append("lxc.mount.entry = /var/lib/waydroid/nv/libGLESv1_CM_angle.so vendor/lib64/egl/libGLESv1_CM_angle.so none rbind,create=file 0 0")
+-            nodes.append("lxc.mount.entry = /var/lib/waydroid/nv/libGLESv2_angle.so vendor/lib64/egl/libGLESv2_angle.so none rbind,create=file 0 0")
+-            nodes.append("lxc.mount.entry = /var/lib/waydroid/nv/surfaceflinger system/bin/surfaceflinger none rbind,create=file 0 0")
++            base = tools.config.defaults["base_work"]
++            for src, dst in (
++                ("overlay/vendor/lib64/hw/vulkan.virtio.so", "vendor/lib64/hw/vulkan.virtio.so"),
++                ("nv/libgbm_mesa_wrapper.so", "vendor/lib64/libgbm_mesa_wrapper.so"),
++                ("nv/hwcomposer.waydroid.so", "vendor/lib64/hw/hwcomposer.waydroid.so"),
++                ("nv/libEGL_angle.so", "vendor/lib64/egl/libEGL_angle.so"),
++                ("nv/libGLESv1_CM_angle.so", "vendor/lib64/egl/libGLESv1_CM_angle.so"),
++                ("nv/libGLESv2_angle.so", "vendor/lib64/egl/libGLESv2_angle.so"),
++                ("nv/surfaceflinger", "system/bin/surfaceflinger"),
++            ):
++                nodes.append("lxc.mount.entry = {}/{} {} none rbind,create=file 0 0".format(base, src, dst))
+ 
+     # NVIDIA driver modes (waydroid-nvidia-prolapse, nvidia_native.mode_nodes): nvidia-prolapse's
+     # vendor image gets the /dev/nvidia* nodes and this GPU's Codec2 listing, after checking that
+@@ -262,7 +267,7 @@ def set_lxc_config(args):
+     command = ["sed", "-i", "s#LXCPOSTSTOP#{}#".format(post_stop_script), lxc_path + "/config"]
+     tools.helpers.run.user(args, command)
+     inst = tools.config.defaults.get("instance", "default")
+-    if inst != "default":
++    if inst != "default" or tools.config.defaults["base_work"] != "/var/lib/waydroid":
+         # S1: retarget stock templates at per-instance paths (config.set_instance)
+         expr = ("s|/var/lib/waydroid|{}|g;s|waydroid0|{}|g;"
+                 "s|/lxc/waydroid/|/lxc/{}/|g;"
+diff --git a/tools/helpers/nvidia_native.py b/tools/helpers/nvidia_native.py
+index bc774af..33d4468 100755
+--- a/tools/helpers/nvidia_native.py
++++ b/tools/helpers/nvidia_native.py
+@@ -208,7 +208,8 @@ EGL_LIBS = ("libEGL_{}.so", "libGLESv1_CM_{}.so", "libGLESv2_{}.so")
+ EGL_FRONT = tuple(n.format("nvnative") for n in EGL_LIBS)
+ EGL_ANGLE = tuple(n.format("angle") for n in EGL_LIBS)
+ EGL_STAGE = "vendor"                       # <root>/vendor/<lib>/egl -> guest vendor/<lib>/egl
+-ANGLE_GUEST_ROOT = "/var/lib/waydroid/nv/guest"
++_ROOT = os.environ.get("WAYDROID_ROOT", "/var/lib/waydroid").rstrip("/") or "/var/lib/waydroid"
++ANGLE_GUEST_ROOT = _ROOT + "/nv/guest"
+ EGL_PLATFORM = "libnvnative-egl-android.so"
+ EGL_PLATFORM_JSON = "nvnative_egl_android.json"
+ DEFAULT_ENV = "nvglibc-default-env"
+@@ -231,11 +232,11 @@ INSTALLS = ("vendor-image", "dev-root")
+ DEFAULT_INSTALL = "vendor-image"
+ SETUP = "sudo waydroid-nvidia-setup"
+ # Fixed conventions, the one place they are defined (read at call time: tests point them elsewhere).
+-ROOT_LINKS = {"nvidia-prolapse": "/var/lib/waydroid/nvidia-prolapse",
+-              "glibc-shim": "/var/lib/waydroid/nvidia-glibc-shim"}
++ROOT_LINKS = {"nvidia-prolapse": _ROOT + "/nvidia-prolapse",
++              "glibc-shim": _ROOT + "/nvidia-glibc-shim"}
+ VENUS_SOCKET = "/run/waydroid-venus/venus.sock"
+ # Default glibc-shim staging tree written by dev/native-deploy (the glibc-shim link points at it).
+-GLIBC_SHIM_STAGING = "/var/lib/waydroid/nvidia-glibc-shim-staging"
++GLIBC_SHIM_STAGING = _ROOT + "/nvidia-glibc-shim-staging"
+ # The privileged helper (packaging/native/wd-native, one NOPASSWD sudoers rule): the packaged copy, or a
+ # developer's root-owned copy; WD_NATIVE_HELPER overrides. Only used in messages here.
+ WD_NATIVE_HELPERS = ("/usr/lib/waydroid-nvidia/wd-native", "/usr/local/sbin/wd-native")
+@@ -258,7 +259,7 @@ LEGACY_ROOT_KEY = "nvidia_native_root"
+ RENAMED_MODES = {"rust-driver": ("nvidia-prolapse", "/var/lib/waydroid/nvidia-rust-driver")}
+ RETIRED_KEYS = (LEGACY_ROOT_KEY, "nvidia_rust_driver_root", "nvidia_glibc_shim_root", "nvidia_venus_socket")
+ NVIDIA_KEYS = (MODE_KEY, GL_KEY, LAYOUT_KEY, INSTALL_KEY) + RETIRED_KEYS
+-CFG_PATH = "/var/lib/waydroid/waydroid.cfg"
++CFG_PATH = _ROOT + "/waydroid.cfg"
+ # The bundle manifest one level above the Waydroid tree names the family; a standalone checkout
+ # has none. The Mesa bundle carries these patches but must not select a driver.
+ RUNTIME_MANIFEST = os.path.join(
+@@ -935,7 +936,7 @@ SOURCE_RM_MANIFEST = "source-rm.json"
+ SOURCE_RM_FORMAT = 3
+ SOURCE_RM_FORMATS = (2, 3)
+ SOURCE_RM_TOOL = "sudo python3 dev/source-native"   # run from the waydroid-nvidia-prolapse checkout
+-SOURCE_RM_BACKUPS = "/var/lib/waydroid/before-source-native-*"
++SOURCE_RM_BACKUPS = _ROOT + "/before-source-native-*"
+ 
+ # Codec2 NVDEC decoder (nvidia-prolapse/media). The vendor Codec2 runtime libraries the image lacks
+ # (nvidia-prolapse/media/vndk/build.sh) live in vendor_extra/lib64 (vendor default namespace search
+@@ -1605,7 +1606,7 @@ def no_nvdec_rc(image_rc):
+         raise OSError("the vendor image's {} already says oneshot".format(MEDIA_RC))
+     return image_rc.rstrip("\n") + "\n    # waydroid-nvidia-setup: this GPU has no hardware decoder; start once, log why\n" \
+         "    oneshot\n"
+-IMAGES_PATH = "/var/lib/waydroid/images"
++IMAGES_PATH = _ROOT + "/images"
+ # The installed package's release bundle: when present, the image must carry exactly it.
+ PACKAGED_BUNDLE_RECORD = "/usr/lib/waydroid-nvidia/native/release/BUILD-RECORD.json"
+ RESTORE_OFFICIAL = "sudo waydroid-nvidia-setup --restore-official-vendor"

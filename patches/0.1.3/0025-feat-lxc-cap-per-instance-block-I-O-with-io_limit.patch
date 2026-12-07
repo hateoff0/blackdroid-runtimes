@@ -1,0 +1,151 @@
+From 62c2d670feacf3ec6a4fc03ad0e73a64735b593a Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Sat, 7 Nov 2026 00:35:50 +0500
+Subject: [PATCH 25/31] feat(lxc): cap per-instance block I/O with io_limit
+
+[waydroid] io_limit (MiB/s) caps the block device backing the instance's
+work directory; absent by default. The device is resolved from mountinfo
+because btrfs reports an anonymous st_dev per subvolume, and io.max targets
+the disk that owns the request queue because the kernel rejects a partition
+with ENODEV. Emit io.max on cgroup v2 or blkio.throttle on v1.
+
+A work directory with no block device keeps I/O unlimited with a warning
+instead of refusing an otherwise working instance.
+
+Feature: io-limit
+---
+ tools/helpers/lxc.py | 103 ++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 97 insertions(+), 6 deletions(-)
+
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index a480ea6..be1dabc 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -315,13 +315,89 @@ def set_lxc_config(args):
+             f.writelines(line + "\n" for line in limits)
+ 
+ 
++def _unescape_mountinfo(field):
++    for escaped, raw in (("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\")):
++        field = field.replace(escaped, raw)
++    return field
++
++
++def _queue_device(major, minor):
++    """major:minor of the device that owns the request queue for major:minor.
++
++    cgroup v2 io.max rejects a partition with ENODEV: a partition has no queue of its own,
++    the whole disk does. Walk up to the queue owner; a dm/crypt device has its own queue and
++    is returned unchanged.
++    """
++    path = Path("/sys/dev/block/{}:{}".format(major, minor))
++    for _ in range(4):
++        if (path / "queue").is_dir():
++            try:
++                dev = (path / "dev").read_text().strip().split(":", 1)
++                return int(dev[0]), int(dev[1])
++            except (OSError, ValueError, IndexError):
++                return None
++        path = path.resolve().parent
++    return None
++
++
++def _block_device(path):
++    """major:minor of the block device backing path, or None.
++
++    st_dev is enough on ext4/xfs, but btrfs reports an anonymous device per subvolume, so use
++    the mount source from /proc/self/mountinfo and stat it when it is a device node. A work dir
++    on tmpfs, overlayfs or a network fs has no block device to throttle.
++    """
++    target = os.path.realpath(path)
++    mount = None
++    with open("/proc/self/mountinfo") as f:
++        for line in f:
++            left, sep, right = line.partition(" - ")
++            fields = left.split()
++            rest = right.split()
++            if not sep or len(fields) < 5 or len(rest) < 2:
++                continue
++            point = _unescape_mountinfo(fields[4])
++            if target != point and not target.startswith(point.rstrip("/") + "/"):
++                continue
++            if mount is None or len(point) > len(mount[0]):
++                mount = (point, fields[2], _unescape_mountinfo(rest[1]))
++    if mount is None:
++        return None
++    candidates = []
++    source = mount[2]
++    if source.startswith("/"):
++        try:
++            stat = os.stat(source)
++            candidates.append((os.major(stat.st_rdev), os.minor(stat.st_rdev)))
++        except OSError:
++            pass
++    try:
++        candidates.append(tuple(int(part) for part in mount[1].split(":", 1)))
++    except ValueError:
++        pass
++    for major, minor in candidates:
++        if os.path.exists("/sys/dev/block/{}:{}".format(major, minor)):
++            device = _queue_device(major, minor)
++            if device:
++                return device
++    return None
++
++
++def _cgroup_v2():
++    return os.path.exists("/sys/fs/cgroup/cgroup.controllers")
++
++
+ def _cgroup_limits(args):
+     """Per-instance cgroup limits from waydroid.cfg [waydroid].
+ 
+-    memory_limit is MiB, cpu_limit is cores, pids_limit is a process/thread cap; an absent or
+-    empty key leaves that resource unlimited. LXC 7 here uses cgroup v2; the v1 keys remain
+-    for older hosts. A value that is not a positive integer refuses the config instead of
+-    silently dropping the cap.
++    memory_limit is MiB, cpu_limit is cores, pids_limit is a process/thread cap and io_limit is
++    a MiB/s cap on the block device backing this instance's work dir; an absent or empty key
++    leaves that resource unlimited. The io cap targets the disk that owns the request queue,
++    because io.max rejects a partition with ENODEV. LXC 7 here uses cgroup v2; the v1 keys
++    remain for older hosts. A value that is not a positive integer refuses the config instead
++    of silently dropping the cap. The io cap needs a block-backed work dir; on tmpfs or
++    overlayfs it is skipped with a warning rather than refusing to start an otherwise working
++    instance.
+     """
+     cfg = tools.config.load(args)
+ 
+@@ -340,9 +416,10 @@ def _cgroup_limits(args):
+     memory = number("memory_limit")
+     cpus = number("cpu_limit")
+     pids = number("pids_limit")
+-    if not any((memory, cpus, pids)):
++    io = number("io_limit")
++    if not any((memory, cpus, pids, io)):
+         return []
+-    v2 = os.path.exists("/sys/fs/cgroup/cgroup.controllers")
++    v2 = _cgroup_v2()
+     lines = []
+     if v2:
+         if memory:
+@@ -359,6 +436,20 @@ def _cgroup_limits(args):
+             lines.append("lxc.cgroup.cpu.cfs_quota_us = {}".format(cpus * 100000))
+         if pids:
+             lines.append("lxc.cgroup.pids.max = {}".format(pids))
++    if io:
++        device = _block_device(args.work)
++        rate = io * 1024 * 1024
++        if device is None:
++            logging.warning("waydroid.io_limit is set, but %s has no block device to "
++                            "throttle; leaving I/O unlimited", args.work)
++        elif v2:
++            lines.append("lxc.cgroup2.io.max = {}:{} rbps={} wbps={}".format(
++                device[0], device[1], rate, rate))
++        else:
++            lines.append("lxc.cgroup.blkio.throttle.read_bps_device = {}:{} {}".format(
++                device[0], device[1], rate))
++            lines.append("lxc.cgroup.blkio.throttle.write_bps_device = {}:{} {}".format(
++                device[0], device[1], rate))
+     return lines
+ 
+ 

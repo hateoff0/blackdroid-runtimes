@@ -1,0 +1,148 @@
+From 3327d1a6504de3bf95019eea781e4f5689de87d8 Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Thu, 5 Nov 2026 19:22:04 +0500
+Subject: [PATCH] fix(user): per-instance application shortcuts
+
+Every session wrote one waydroid.<pkg>.desktop into the shared applications
+directory, and its Exec was `waydroid app launch <pkg>` without -n, so a menu
+entry from one guest started the default guest. Starting a second session
+also deleted the first session's entries.
+
+Write waydroid-<name>.<pkg>.desktop for a named instance, call
+`bdroid app launch`/`bdroid app intent` with the instance in Exec and its
+name in Name, scope migration and removal globs to this instance, and drop
+the old shared entry only when its icon proves this instance wrote it last.
+
+Feature: app-shortcuts
+---
+ tools/services/user_manager.py | 54 +++++++++++++++++++++++++---------
+ 1 file changed, 40 insertions(+), 14 deletions(-)
+
+diff --git a/tools/services/user_manager.py b/tools/services/user_manager.py
+index 517812f..48f025f 100644
+--- a/tools/services/user_manager.py
++++ b/tools/services/user_manager.py
+@@ -20,6 +20,27 @@ def start(args, session, unlocked_cb=None):
+ 
+     waydroid_user_state_dir = Path(session["waydroid_user_state"])
+     waydroid_data_icons_dir = Path(session["waydroid_data"]) / "icons"
++    # The applications dir is shared, so the entries must be per instance: one filename each,
++    # and the instance in Exec, or a menu entry from one guest starts another guest.
++    instance = tools.config.defaults.get("instance", "default")
++    desktop_prefix = "waydroid" if instance == "default" else f"waydroid-{instance}"
++    name_suffix = "" if instance == "default" else f" ({instance})"
++
++    def desktop_path(package):
++        return apps_dir / f"{desktop_prefix}.{package}.desktop"
++
++    def desktop_entries():
++        return apps_dir.glob(f"{desktop_prefix}.*.desktop")
++
++    def remove_legacy(package):
++        # Before per-instance entries every session wrote the one `waydroid.<pkg>.desktop`;
++        # drop it only when its icon proves this instance wrote it last.
++        if instance == "default":
++            return
++        legacy = apps_dir / f"waydroid.{package}.desktop"
++        with suppress(OSError):
++            if str(waydroid_data_icons_dir) in legacy.read_text(encoding="utf-8"):
++                legacy.unlink()
+ 
+     system_apps = [
+         "com.android.calculator2",
+@@ -64,19 +85,20 @@ def start(args, session, unlocked_cb=None):
+ 
+     # Migrate waydroid user configs after upgrade
+     def user_migration():
+-        if not any(apps_dir.glob('waydroid.*.desktop')):
++        if not any(desktop_entries()):
+             # first ever run, no need to migrate
+             return
+ 
+-        migrated_main_path = waydroid_user_state_dir / ".migrated-main-desktop-file"
+-        if not migrated_main_path.exists():
+-            main_app_path = apps_dir / "Waydroid.desktop"
+-            main_app_path.unlink(missing_ok=True)
+-            migrated_main_path.touch()
++        if instance == "default":
++            migrated_main_path = waydroid_user_state_dir / ".migrated-main-desktop-file"
++            if not migrated_main_path.exists():
++                main_app_path = apps_dir / "Waydroid.desktop"
++                main_app_path.unlink(missing_ok=True)
++                migrated_main_path.touch()
+ 
+         migrated_apps_path = waydroid_user_state_dir / ".migrated-app-settings-desktop-action"
+         if not migrated_apps_path.exists():
+-            for app in apps_dir.glob("waydroid.*.desktop"):
++            for app in desktop_entries():
+                 with suppress(GLib.GError):
+                     desktop_file = GLib.KeyFile()
+                     flags = GLib.KeyFileFlags.KEEP_COMMENTS | GLib.KeyFileFlags.KEEP_TRANSLATIONS
+@@ -96,7 +118,7 @@ def start(args, session, unlocked_cb=None):
+             return
+ 
+         packageName = appInfo["packageName"]
+-        desktop_file_path = apps_dir / f"waydroid.{packageName}.desktop"
++        desktop_file_path = desktop_path(packageName)
+ 
+         showApp = False
+         for cat in appInfo["categories"]:
+@@ -107,6 +129,7 @@ def start(args, session, unlocked_cb=None):
+         if not showApp:
+             # Remove the desktop file if it exists and do not create a new one.
+             desktop_file_path.unlink(missing_ok=True)
++            remove_legacy(packageName)
+             return
+ 
+         desktop_file = GLib.KeyFile()
+@@ -115,8 +138,8 @@ def start(args, session, unlocked_cb=None):
+             desktop_file.load_from_file(str(desktop_file_path), flags)
+ 
+         desktop_file.set_string("Desktop Entry", "Type", "Application")
+-        desktop_file.set_string("Desktop Entry", "Name", appInfo["name"])
+-        desktop_file.set_string("Desktop Entry", "Exec", f"waydroid app launch {packageName}")
++        desktop_file.set_string("Desktop Entry", "Name", appInfo["name"] + name_suffix)
++        desktop_file.set_string("Desktop Entry", "Exec", f"bdroid app launch {instance} {packageName}")
+         desktop_file.set_string("Desktop Entry", "Icon", str(waydroid_data_icons_dir / f"{packageName}.png"))
+         glib_key_file_prepend_string_list(desktop_file, "Desktop Entry", "Categories", ["X-WayDroid-App"])
+         desktop_file.set_string_list("Desktop Entry", "X-Purism-FormFactor", ["Workstation", "Mobile"])
+@@ -125,10 +148,11 @@ def start(args, session, unlocked_cb=None):
+             desktop_file.set_boolean("Desktop Entry", "NoDisplay", True)
+ 
+         desktop_file.set_string("Desktop Action app-settings", "Name", "App Settings")
+-        desktop_file.set_string("Desktop Action app-settings", "Exec", f"waydroid app intent android.settings.APPLICATION_DETAILS_SETTINGS package:{packageName}")
++        desktop_file.set_string("Desktop Action app-settings", "Exec", f"bdroid app intent {instance} android.settings.APPLICATION_DETAILS_SETTINGS package:{packageName}")
+         desktop_file.set_string("Desktop Action app-settings", "Icon", str(waydroid_data_icons_dir / "com.android.settings.png"))
+ 
+         desktop_file.save_to_file(str(desktop_file_path))
++        remove_legacy(packageName)
+ 
+     def userUnlocked(uid):
+         cfg = tools.config.load(args)
+@@ -145,8 +169,9 @@ def start(args, session, unlocked_cb=None):
+             appsList = platformService.getAppsInfo()
+             for app in appsList:
+                 updateDesktopFile(app)
+-            for existing in apps_dir.glob("waydroid.*.desktop"):
+-                if existing.name not in map(lambda appInfo: f"waydroid.{appInfo['packageName']}.desktop", appsList):
++            wanted = {desktop_path(app["packageName"]).name for app in appsList}
++            for existing in desktop_entries():
++                if existing.name not in wanted:
+                     existing.unlink()
+         if unlocked_cb:
+             unlocked_cb()
+@@ -154,9 +179,10 @@ def start(args, session, unlocked_cb=None):
+     def packageStateChanged(mode, packageName, uid):
+         platformService = IPlatform.get_service(args)
+         if platformService:
+-            desktop_file_path = apps_dir / f"waydroid.{packageName}.desktop"
++            desktop_file_path = desktop_path(packageName)
+             if mode == IUserMonitor.PACKAGE_REMOVED:
+                 desktop_file_path.unlink(missing_ok=True)
++                remove_legacy(packageName)
+             else:
+                 appInfo = platformService.getAppInfo(packageName)
+                 updateDesktopFile(appInfo)
+-- 
+2.56.1
+

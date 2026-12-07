@@ -139,10 +139,10 @@ From the repository root:
 
 ```sh
 ./scripts/prepare-host.py --out /tmp/wdn-host
-./patches/0.1.2/rebuild.sh --tree /tmp/waydroid-0.1.2
+./patches/0.1.3/rebuild.sh --tree /tmp/waydroid-0.1.3
 ./scripts/build-bundle.py \
-  --tree /tmp/waydroid-0.1.2 \
-  --set patches/0.1.2 \
+  --tree /tmp/waydroid-0.1.3 \
+  --set patches/0.1.3 \
   --host /tmp/wdn-host \
   --out /tmp/runtime-release
 ```

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add `blackdroid-patches-0.1.3` and the 0.1.3 bundles. Patch 0013 now writes one shortcut
+  per instance, `waydroid-<name>.<pkg>.desktop`, with `bdroid app launch <name> <pkg>` in
+  `Exec` (and `bdroid app intent` for intents), removes only this instance's entries, and
+  drops a legacy shared entry only when its icon proves this instance wrote it last. Tree
+  `f1580544737e8bc9a2879748a89cc8c7deec8325`; `bundle.toml` pins mesa `89f9c72a…` and nvidia
+  `b304f33d…`; the archives are `853aa12d…` (309,400 bytes) and `a90151e1…`
+  (286,351,084 bytes).
 - Add `blackdroid-patches-0.1.2` and the 0.1.2 bundles. The nvidia bundle carries the
   waydroid-nvidia 0.2.0 host payload in `host/` (tools, guest files, vendor image), so
   blackdroid needs no `waydroid` or `waydroid-nvidia` host package. The new
