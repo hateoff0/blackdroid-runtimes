@@ -12,11 +12,16 @@ blackdroid-<family>-<release>/
   SHA256SUMS
   waydroid/                 # patched Waydroid source, entry and Python tree
   waydroid/patches.json     # patch-set marker and feature versions
+  host/                     # nvidia only: waydroid-nvidia host payload
 ```
 
-There are no symlinks, no `..` components and no absolute paths. `waydroid/` is the only
-payload directory. The two families (`mesa`, `nvidia`) share the same payload tree; they
-differ in `runtime.toml`.
+There are no symlinks, no `..` components and no absolute paths. `waydroid/` is the runtime
+tree the family boots. An `nvidia` bundle also carries `host/`: the waydroid-nvidia tools,
+guest files, release bundle and vendor image that rootd runs for the NVIDIA modes. It is
+assembled by `scripts/prepare-host.py` from a pinned waydroid-nvidia release. A legacy
+nvidia bundle without `host/` stays valid, but only Mesa runs from it; the daemon refuses an
+NVIDIA mode and names the missing payload. The two families (`mesa`, `nvidia`) share the
+same Waydroid tree; they differ in `runtime.toml` and in `host/`.
 
 ## `runtime.toml`
 
@@ -48,6 +53,10 @@ The `nvidia` family adds:
 version = "0.2.0"
 precondition_sha256 = "e46e9ad8…"
 ```
+
+`[wdn] version` must equal `host/VERSION`; the daemon refuses a runtime whose marker and
+manifest disagree. `precondition_sha256` is the hash of the waydroid-nvidia integration
+patch (the precondition), not of the payload.
 
 `modes` currently uses the harness letters (`M` for Mesa; `A`–`G` for NVIDIA) because the
 0.1.0 bundles were built by the harness. The daemon translates them into product renderer
@@ -84,16 +93,20 @@ pins a published bundle records the timestamp in `bundle.toml`:
 ```toml
 schema_version = 1
 installed_at = "2026-11-26T18:22:40Z"
-bundle_sha256 = "b9cfa6ca…"
+bundle_sha256 = {"mesa" = "b9cfa6ca…", "nvidia" = "3d19c7f1…"}
 ```
 
 `build-bundle.py` uses that timestamp and fails if the resulting `bundle_sha256` does not
-match. This is what makes the 0.1.0 payload reproducible.
+match. This is what makes the 0.1.0 payload reproducible. Older sets use one string for
+`bundle_sha256`; that works while both families carry the same `waydroid/` payload. From the
+first release with an nvidia `host/` payload the two hashes differ, so a published set pins
+a table keyed by family.
 
 ## `SHA256SUMS` and `bundle_sha256`
 
 `SHA256SUMS` covers every file under `waydroid/`, including `waydroid/patches.json`, as
-`<sha256>  waydroid/<path>`, sorted by path. It does **not** cover `runtime.toml` or itself.
+`<sha256>  waydroid/<path>`, sorted by path; in an nvidia bundle it covers every file under
+`host/` too. It does **not** cover `runtime.toml` or itself.
 `bundle_sha256` is `sha256(SHA256SUMS)`; the catalog and `runtime.toml` record it.
 
 The installer checks:
@@ -125,12 +138,19 @@ describes the published bytes; use `bundle_sha256` to compare content.
 From the repository root:
 
 ```sh
-./patches/0.1.0/rebuild.sh --tree /tmp/waydroid-0.1.0
+./scripts/prepare-host.py --out /tmp/wdn-host
+./patches/0.1.2/rebuild.sh --tree /tmp/waydroid-0.1.2
 ./scripts/build-bundle.py \
-  --tree /tmp/waydroid-0.1.0 \
-  --set patches/0.1.0 \
+  --tree /tmp/waydroid-0.1.2 \
+  --set patches/0.1.2 \
+  --host /tmp/wdn-host \
   --out /tmp/runtime-release
 ```
+
+`prepare-host.py` downloads the pinned waydroid-nvidia release assets (or reuses a cache),
+checks their SHA256, and writes the `host/` payload with the private-root/install-only
+patch applied. `build-bundle.py` refuses an nvidia bundle without `--host`, and refuses a
+payload whose `VERSION` differs from `[wdn] version` in `set.toml`.
 
 `rebuild.sh` clones Waydroid at the recorded base, applies the precondition and the series,
 checks both the series and the squashed patch against `tree`, and writes the clean tree. The

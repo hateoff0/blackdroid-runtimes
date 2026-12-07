@@ -1,0 +1,191 @@
+From 2f4f65077dd640e9b4b0d524729e417999e03e67 Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Thu, 5 Nov 2026 18:22:32 +0500
+Subject: [PATCH 15/31] feat(net): allocate subnets from a shared host-wide
+ pool
+
+A /24 per instance capped the host at the 15 addresses of
+192.168.241..255, and each Waydroid root kept its own octet state, so a
+second root (harness vs product, or a leftover bridge) could hand out a
+subnet the host already had. dnsmasq then failed with "Address already in
+use" and the session aborted.
+
+Skip every /24 that already has an address on the host, whichever root
+created it. Use the legacy 192.168.241..255 pool first, then 10.213.1..255
+and 10.16.1..31.255: 4350 /24s in total. Allocation stays serialised with
+flock and persisted in shared state. The instance count is bounded by
+RAM/VRAM, not by the subnet pool.
+
+Feature: subnet-pool
+---
+ data/scripts/waydroid-net-octet-test.sh | 24 +++++++---
+ data/scripts/waydroid-net-octet.sh      | 60 ++++++++++++++++++-------
+ data/scripts/waydroid-net.sh            | 18 +++++---
+ 3 files changed, 74 insertions(+), 28 deletions(-)
+
+diff --git a/data/scripts/waydroid-net-octet-test.sh b/data/scripts/waydroid-net-octet-test.sh
+index 79c1109..f8ab3c2 100755
+--- a/data/scripts/waydroid-net-octet-test.sh
++++ b/data/scripts/waydroid-net-octet-test.sh
+@@ -6,20 +6,30 @@ D=$(cd "$(dirname "$0")" && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+ export WAYDROID_NET_STATE="$T/octets"; ok=0; bad=0
+ chk() { if [ "$2" = "$3" ]; then ok=$((ok+1)); echo "ok   $1"; else bad=$((bad+1)); echo "FAIL $1 (got '$2', want '$3')"; fi; }
+ A="sh $D/waydroid-net-octet.sh"
++# Pretend another Waydroid root already owns 192.168.243.0/24.
++mkdir -p "$T/bin"
++printf '#!/bin/sh\necho "9: br    inet 192.168.243.1/24 brd 192.168.243.255 scope global br"\n' > "$T/bin/ip"
++chmod +x "$T/bin/ip"; PATH="$T/bin:$PATH"
+ 
+ chk "first instance gets 241"              "$($A inst2)" 241
+-chk "same instance, same octet"            "$($A inst2)" 241
+-chk "second instance gets a different one" "$($A inst3)" 242
+-chk "name similarity does not matter"      "$($A a)$($A b)" 243244
++chk "same instance, same subnet"           "$($A inst2)" 241
++chk "second instance gets 242"             "$($A inst3)" 242
++chk "subnet held by the host is skipped"   "$($A a)$($A b)" 244245
++chk "host-held subnet is not recorded"     "$(cat "$T"/octets/* 2>/dev/null | grep -cx 243)" 0
+ $A free inst3
+-chk "freed octet is reused"                "$($A inst9)" 242
++chk "freed subnet is reused"               "$($A inst9)" 242
+ chk "bad name is refused"                  "$($A '../x' 2>/dev/null; echo rc=$?)" "rc=1"
+ chk "uppercase refused"                    "$($A Foo 2>/dev/null; echo rc=$?)" "rc=1"
+ # concurrency: 10 parallel first-time allocations must all differ (the point of the flock)
+ for i in 1 2 3 4 5 6 7 8 9 10; do ( $A "par$i" > "$T/p$i" ) & done; wait
+ chk "10 parallel allocations are unique"   "$(cat "$T"/p* | sort | uniq | wc -l)" 10
+-# exhaustion is loud, not a reuse
++# the legacy 15 are a preference, not a cap: the second pool takes over
+ for i in $(seq 1 30); do $A "fill$i" >/dev/null 2>&1; done
+-chk "cap is enforced (no octet > 255)"     "$(cat "$T"/octets/* | sort -n | tail -1)" 255
+-chk "no duplicate octets in state"         "$(cat "$T"/octets/* | sort | uniq -d | wc -l)" 0
++chk "second pool is used past 192.168.255" "$(cat "$T"/octets/* | grep -q '^10\.213\.' && echo yes || echo no)" yes
++# the next /16 takes over once 10.213 is full
++rm -f "$T"/octets/*
++for i in $(seq 241 255); do echo "$i" > "$T/octets/legacy$i"; done
++for i in $(seq 1 255); do echo "10.213.$i" > "$T/octets/seed$i"; done
++chk "next base is used after 10.213"       "$($A after213)" 10.16.1
++chk "no duplicate subnets in state"        "$(cat "$T"/octets/* | sort | uniq -d | wc -l)" 0
+ echo "waydroid-net-octet-test: $ok ok, $bad failed"; [ "$bad" = 0 ]
+diff --git a/data/scripts/waydroid-net-octet.sh b/data/scripts/waydroid-net-octet.sh
+index 546836f..8294f82 100755
+--- a/data/scripts/waydroid-net-octet.sh
++++ b/data/scripts/waydroid-net-octet.sh
+@@ -1,19 +1,25 @@
+ #!/bin/sh
+-# S1: stable, collision-free third octet for a named instance's bridge subnet (192.168.<octet>.0/24).
+-# Usage: waydroid-net-octet.sh <instance-name>        -> prints the octet (allocates on first use)
++# S1: stable, collision-free /24 for a named instance's bridge (192.168.<n>.0/24 or 10.213.<n>.0/24).
++# Usage: waydroid-net-octet.sh <instance-name>        -> prints the subnet prefix (allocates on first use)
+ #        waydroid-net-octet.sh free <instance-name>   -> releases it (run after deleting an instance)
+ # State: ONE directory shared by every instance, $WAYDROID_NET_STATE (default
+-# /var/lib/waydroid/.octets), one file per instance holding its octet. It has to be shared: each
++# /var/lib/waydroid/.octets), one file per instance holding its subnet. It has to be shared: each
+ # instance owns a config dir, and a dir cannot show what the other instances took. The leading dot
+ # keeps the directory from colliding with an instance slug ([a-z0-9-]).
+-# Allocation is serialised with flock. Reading the neighbours and then writing was not atomic, so two
+-# first starts of two new instances could pick one octet, and the loser's dnsmasq, run with
+-# --bind-interfaces, failed to bind the duplicated gateway address: that guest got no DHCP at all.
+-# Without flock this script refuses to run, it never races.
++# Pools: the legacy 192.168.241..255 first, then 10.213.1..255, so the instance count is limited by
++# the host's RAM/VRAM instead of 15 subnets. A prefix already on the host (another Waydroid root, a
++# leftover bridge) is skipped: bridges are host-global. Legacy files hold a bare octet, new ones the
++# full prefix. Allocation is serialised with flock; without flock this script refuses to run, it
++# never races.
+ set -eu
+ 
+ STATE=${WAYDROID_NET_STATE:-${WAYDROID_ROOT:-/var/lib/waydroid}/.octets}
+-LO=241 HI=255
++LEGACY_LO=241 LEGACY_HI=255
++EXTRA_LO=1 EXTRA_HI=255
++# 10.213 keeps the addresses already handed out; 10.16..31 add 4080 more /24s. The pool only
++# exists to keep subnets off the host, not to cap the instance count: RAM/VRAM run out first.
++EXTRA_BASES="10.213 10.16 10.17 10.18 10.19 10.20 10.21 10.22 10.23 10.24 10.25 10.26 10.27 10.28 10.29 10.30 10.31"
++[ -n "${WAYDROID_NET_BASE:-}" ] && EXTRA_BASES="$WAYDROID_NET_BASE $EXTRA_BASES"
+ 
+ die() { echo "net-octet: $*" >&2; exit 1; }
+ valid() { case "$1" in ''|*[!a-z0-9-]*|-*) return 1 ;; esac; }
+@@ -32,14 +38,38 @@ if [ "$cmd" = free ]; then rm -f "$STATE/$name"; exit 0; fi
+ 
+ if [ -s "$STATE/$name" ]; then cat "$STATE/$name"; exit 0; fi
+ 
+-used=" $(cat "$STATE"/* 2>/dev/null | tr '\n' ' ') "
+-octet=$LO
+-while [ "$octet" -le "$HI" ]; do
+-    case " $used " in
+-        *" $octet "*) ;;
+-        *) printf '%s\n' "$octet" > "$STATE/$name"; echo "$octet"; exit 0 ;;
++# Every subnet already recorded by this root (legacy files hold a bare third octet).
++used=" $(cat "$STATE"/* 2>/dev/null | while read -r value; do
++    case "$value" in
++        *.*) printf '%s ' "$value" ;;
++        [0-9]*) printf '192.168.%s ' "$value" ;;
+     esac
++done) "
++# Every /24 that already has an address on the host, whichever root created it.
++host=" $(ip -4 -o addr show 2>/dev/null | awk '$3 == "inet" { split($4, a, "."); print a[1] "." a[2] "." a[3] }' | tr '\n' ' ') "
++
++free_subnet() {
++    case " $used " in *" $1 "*) return 1 ;; esac
++    case " $host " in *" $1 "*) return 1 ;; esac
++    return 0
++}
++
++subnet=""
++octet=$LEGACY_LO
++while [ "$octet" -le "$LEGACY_HI" ]; do
++    if free_subnet "192.168.$octet"; then subnet=$octet; break; fi
+     octet=$((octet + 1))
+ done
++if [ -z "$subnet" ]; then
++    for base in $EXTRA_BASES; do
++        octet=$EXTRA_LO
++        while [ "$octet" -le "$EXTRA_HI" ]; do
++            if free_subnet "$base.$octet"; then subnet="$base.$octet"; break 2; fi
++            octet=$((octet + 1))
++        done
++    done
++fi
++[ -n "$subnet" ] || die "no free subnet in 192.168.$LEGACY_LO..$LEGACY_HI or 10.213/10.16-31"
+ 
+-die "no free octet in $LO..$HI for '$name' (cap: $((HI - LO + 1)) named instances; netns is the way out)"
++printf '%s\n' "$subnet" > "$STATE/$name"
++echo "$subnet"
+diff --git a/data/scripts/waydroid-net.sh b/data/scripts/waydroid-net.sh
+index 4209d73..f7c734e 100755
+--- a/data/scripts/waydroid-net.sh
++++ b/data/scripts/waydroid-net.sh
+@@ -14,11 +14,16 @@ vnic=$(awk "\$1 == \"$net_link_key\" {print \$3}" "$WAYDROID_LXC_CONFIG")
+ case "$vnic" in
+     waydroid0)
+         varrun="/run/waydroid-lxc"
+-        OCT=240
++        SUBNET="192.168.240"
+         ;;
+     waydroid-*)
+         varrun="/run/waydroid-lxc-$vnic"
+-        OCT=$(sh "$(dirname "$0")/waydroid-net-octet.sh" "${vnic#waydroid-}") || exit 1
++        SUBNET=$(sh "$(dirname "$0")/waydroid-net-octet.sh" "${vnic#waydroid-}") || exit 1
++        # Legacy state files hold a bare third octet (192.168.<octet>.0/24).
++        case "$SUBNET" in
++            *.*) ;;
++            *) SUBNET="192.168.$SUBNET" ;;
++        esac
+         ;;
+     *)
+         echo "vnic $vnic is not a waydroid bridge, bailing out"
+@@ -32,11 +37,12 @@ LXC_BRIDGE="${vnic}"
+ # S1: one nft table per bridge. The stock name `lxc` is host-wide, so `flush table` in a second
+ # instance's start (and `delete table` in any instance's stop) wipes the first instance's rules.
+ NFT_TABLE="lxc-${LXC_BRIDGE}"
+-LXC_BRIDGE_MAC="00:16:3e:$(printf %02x $((OCT - 240))):00:01"
+-LXC_ADDR="192.168.${OCT}.1"
++# Third and fourth octets keep the bridge MAC unique per subnet (legacy and 10.213 pools).
++LXC_BRIDGE_MAC=$(printf '00:16:3e:%02x:%02x:01' "$(echo "$SUBNET" | cut -d. -f3)" "$(echo "$SUBNET" | cut -d. -f4)")
++LXC_ADDR="${SUBNET}.1"
+ LXC_NETMASK="255.255.255.0"
+-LXC_NETWORK="192.168.${OCT}.0/24"
+-LXC_DHCP_RANGE="192.168.${OCT}.2,192.168.${OCT}.254"
++LXC_NETWORK="${SUBNET}.0/24"
++LXC_DHCP_RANGE="${SUBNET}.2,${SUBNET}.254"
+ LXC_DHCP_MAX="253"
+ LXC_DHCP_CONFILE=""
+ LXC_DHCP_PING="true"

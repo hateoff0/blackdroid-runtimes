@@ -1,0 +1,60 @@
+From 3a4b7c880a265d3c51b741c2774caaf72f5c4c3f Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Thu, 5 Nov 2026 20:53:51 +0500
+Subject: [PATCH 22/31] feat(systemd): add per-instance container and session
+ units
+
+waydroid-container@.service (system) runs the root supervisor for %i;
+waydroid-session@.service (user) runs the desktop session. A named instance
+can autostart by enabling both. The default instance keeps the existing
+waydroid-container.service. The user unit inherits the session environment
+(WAYLAND_DISPLAY/XDG_RUNTIME_DIR) from the login manager; firewall rules stay
+an overlay concern.
+
+Feature: systemd-units
+---
+ systemd/waydroid-container@.service | 13 +++++++++++++
+ systemd/waydroid-session@.service   | 14 ++++++++++++++
+ 2 files changed, 27 insertions(+)
+ create mode 100644 systemd/waydroid-container@.service
+ create mode 100644 systemd/waydroid-session@.service
+
+diff --git a/systemd/waydroid-container@.service b/systemd/waydroid-container@.service
+new file mode 100644
+index 0000000..523e359
+--- /dev/null
++++ b/systemd/waydroid-container@.service
+@@ -0,0 +1,13 @@
++[Unit]
++Description=Waydroid container supervisor (%i)
++Documentation=https://github.com/waydroid
++After=network.target
++
++[Service]
++Type=simple
++ExecStart=/usr/bin/waydroid -n %i container start
++Restart=on-failure
++RestartSec=5
++
++[Install]
++WantedBy=multi-user.target
+diff --git a/systemd/waydroid-session@.service b/systemd/waydroid-session@.service
+new file mode 100644
+index 0000000..7e82e91
+--- /dev/null
++++ b/systemd/waydroid-session@.service
+@@ -0,0 +1,14 @@
++[Unit]
++Description=Waydroid session (%i)
++Documentation=https://github.com/waydroid
++After=graphical-session.target
++PartOf=graphical-session.target
++
++[Service]
++Type=simple
++ExecStart=/usr/bin/waydroid -n %i session start
++Restart=on-failure
++RestartSec=5
++
++[Install]
++WantedBy=default.target

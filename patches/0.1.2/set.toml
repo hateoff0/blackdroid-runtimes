@@ -1,0 +1,200 @@
+schema_version = 3
+name = "blackdroid-patches-0.1.2"
+release = "0.1.2"
+waydroid_version = "1.6.3"
+base = "a33a5c0b31d89d6ce687381104b30aff4dd2d330"
+source = "https://github.com/waydroid/waydroid.git"
+precondition = "0000-wdn-nvidia-integration.patch"
+tree = "b0b8c32f6260061c073818cd42ee023b4559b1d4"
+squashed = "blackdroid-patches-0.1.2.patch"
+wdn_version = "0.2.0"
+
+[[series]]
+file = "0001-feat-instance-add-n-NAME-with-single-point-instance-.patch"
+feature = "instance-cli"
+
+[[series]]
+file = "0002-feat-instance-give-each-instance-its-own-LXC-contain.patch"
+feature = "instance-lxc"
+
+[[series]]
+file = "0003-feat-instance-give-each-instance-its-own-bridge-subn.patch"
+feature = "instance-network"
+
+[[series]]
+file = "0004-feat-instance-give-each-instance-its-own-session-bus.patch"
+feature = "instance-binder"
+
+[[series]]
+file = "0005-fix-instance-archive-the-selected-instance-s-bugrepo.patch"
+feature = "bugreport-instance"
+
+[[series]]
+file = "0006-fix-net-give-each-bridge-its-own-nft-table.patch"
+feature = "nft-per-bridge"
+
+[[series]]
+file = "0007-feat-nvidia-add-the-waydroid-nvidia-native-mounts-la.patch"
+feature = "wdn-native-mounts"
+
+[[series]]
+file = "0008-feat-nvidia-inherit-the-host-deployment-for-a-named-.patch"
+feature = "nvidia-inherit"
+
+[[series]]
+file = "0009-fix-images-a-named-instance-never-fetches-shared-ima.patch"
+feature = "instance-images"
+
+[[series]]
+file = "0010-fix-instance-give-each-guest-a-unique-MAC-address.patch"
+feature = "guest-mac"
+feature_version = 2
+
+[[series]]
+file = "0011-fix-instance-give-the-container-time-to-stop-before-.patch"
+feature = "instance-stop"
+
+[[series]]
+file = "0012-feat-instance-allow-a-private-Waydroid-root.patch"
+feature = "private-root"
+
+[[series]]
+file = "0013-fix-user-per-instance-application-shortcuts.patch"
+feature = "app-shortcuts"
+
+[[series]]
+file = "0014-feat-lxc-add-per-instance-cgroup-limits.patch"
+feature = "cgroup-limits"
+
+[[series]]
+file = "0015-feat-net-allocate-subnets-from-a-shared-host-wide-po.patch"
+feature = "subnet-pool"
+
+[[series]]
+file = "0016-feat-net-give-long-instance-names-a-short-bridge-ali.patch"
+feature = "bridge-alias"
+
+[[series]]
+file = "0017-feat-guest-give-each-guest-a-per-instance-identity.patch"
+feature = "guest-identity"
+
+[[series]]
+file = "0018-feat-session-honor-the-recorded-waydroid.user_data.patch"
+feature = "user-data"
+
+[[series]]
+file = "0019-feat-images-serialise-image-writes-across-Waydroid-r.patch"
+feature = "image-lock"
+
+[[series]]
+file = "0020-feat-display-add-per-instance-width-height-and-densi.patch"
+feature = "display-overrides"
+
+[[series]]
+file = "0021-feat-data-add-an-optional-fixed-size-ext4-user-data-.patch"
+feature = "data-image"
+feature_version = 2
+
+[[series]]
+file = "0022-feat-systemd-add-per-instance-container-and-session-.patch"
+feature = "systemd-units"
+
+[[series]]
+file = "0023-fix-nvidia-accept-the-gated-vendor-image-through-a-s.patch"
+feature = "vendor-image-symlink"
+
+[[series]]
+file = "0024-fix-config-serialise-instance-config-updates.patch"
+feature = "config-lock"
+
+[[series]]
+file = "0025-feat-lxc-cap-per-instance-block-I-O-with-io_limit.patch"
+feature = "io-limit"
+
+[[series]]
+file = "0026-feat-data-grow-and-recover-the-user-data-image.patch"
+feature = "data-image-recovery"
+feature_version = 2
+
+[[series]]
+file = "0027-feat-instance-finish-a-supervisor-that-lost-its-bus-.patch"
+feature = "supervisor-marker"
+
+[[series]]
+file = "0028-feat-lxc-split-a-host-io_budget-between-running-gues.patch"
+feature = "io-budget"
+
+[[series]]
+file = "0029-feat-lxc-add-a-soft-memory-cap.patch"
+feature = "memory-high"
+
+[[series]]
+file = "0030-feat-display-add-a-per-instance-refresh-rate.patch"
+feature = "refresh-rate"
+
+[[series]]
+file = "0031-feat-identity-name-each-guest-after-its-instance.patch"
+feature = "guest-hostname"
+[[tests]]
+name = "nvidia-native-test"
+runner = "sh"
+script = "tests/patched/nvidia-native-test.sh"
+requires = "tools/helpers/nvidia_native.py"
+
+[[tests]]
+name = "instance-images-test"
+runner = "python"
+script = "tests/patched/instance-images-test.py"
+requires = "waydroid.py"
+
+[[tests]]
+name = "config-lock-test"
+runner = "python"
+script = "tests/patched/config-lock-test.py"
+requires = "tools/config/lock.py"
+
+[[tests]]
+name = "io-limit-test"
+runner = "python"
+script = "tests/patched/io-limit-test.py"
+requires = "tools/helpers/lxc.py"
+
+[[tests]]
+name = "data-image-test"
+runner = "python"
+script = "tests/patched/data-image-test.py"
+requires = "tools/actions/container_manager.py"
+
+[[tests]]
+name = "supervisor-marker-test"
+runner = "python"
+script = "tests/patched/supervisor-marker-test.py"
+requires = "tools/actions/container_manager.py"
+
+[[tests]]
+name = "io-budget-test"
+runner = "python"
+script = "tests/patched/io-budget-test.py"
+requires = "tools/actions/container_manager.py"
+
+[[tests]]
+name = "memory-high-test"
+runner = "python"
+script = "tests/patched/memory-high-test.py"
+requires = "tools/helpers/lxc.py"
+
+[[tests]]
+name = "refresh-test"
+runner = "python"
+script = "tests/patched/refresh-test.py"
+requires = "tools/helpers/lxc.py"
+
+[[tests]]
+name = "identity-test"
+runner = "python"
+script = "tests/patched/identity-test.py"
+requires = "tools/helpers/lxc.py"
+
+[[series]]
+file = "0032-fix-nvidia-read-the-gated-vendor-state-from-the-pri.patch"
+feature = "private-vendor-state"

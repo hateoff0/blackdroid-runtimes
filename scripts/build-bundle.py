@@ -11,7 +11,9 @@ The tree must be the applied patch-set tree, either:
     ``waydroid/`` directory extracted from a published bundle).
 
 Both forms are checked against the recorded tree hash before anything is
-copied. The output matches the bundle contract in docs/bundle-format.md.
+copied. An nvidia bundle also needs ``--host``: the waydroid-nvidia payload
+built by ``scripts/prepare-host.py``. The output matches the bundle contract
+in docs/bundle-format.md.
 """
 
 from __future__ import annotations
@@ -90,8 +92,12 @@ def load_bundle_meta(set_dir: Path) -> dict:
     if "installed_at" in data and not TIMESTAMP.match(str(data["installed_at"])):
         raise BuildError(f"{path}: installed_at is not YYYY-MM-DDTHH:MM:SSZ")
     expected = data.get("bundle_sha256")
-    if expected is not None and not re.fullmatch(r"[0-9a-f]{64}", str(expected)):
-        raise BuildError(f"{path}: bundle_sha256 is not a sha256")
+    values = expected.values() if isinstance(expected, dict) else [expected]
+    for value in values:
+        if value is not None and not re.fullmatch(r"[0-9a-f]{64}", str(value)):
+            raise BuildError(f"{path}: bundle_sha256 is not a sha256")
+    if isinstance(expected, dict) and set(expected) - set(FAMILIES):
+        raise BuildError(f"{path}: bundle_sha256 names an unknown family")
     return data
 
 
@@ -211,9 +217,9 @@ def copy_payload(tree: Path, payload: Path) -> None:
     shutil.copytree(tree, payload, ignore=IGNORE, symlinks=True)
 
 
-def write_sums(bundle: Path, payload: Path) -> str:
+def write_sums(bundle: Path) -> str:
     lines = []
-    for path in sorted(payload.rglob("*")):
+    for path in sorted(bundle.rglob("*")):
         if path.is_symlink():
             raise BuildError(f"{path}: symlinks are not allowed in a bundle")
         if path.is_file():
@@ -344,6 +350,7 @@ def build_family(
     marker: dict,
     expected: str | None,
     write_marker: bool,
+    host: Path | None,
 ) -> dict:
     spec = FAMILIES[family]
     bundle_id = f"blackdroid-{family}-{meta['release']}"
@@ -352,17 +359,30 @@ def build_family(
         shutil.rmtree(bundle)
     payload = bundle / "waydroid"
     copy_payload(tree, payload)
+    if family == "nvidia" and meta.get("wdn_version"):
+        if host is None:
+            raise BuildError(
+                "an nvidia bundle needs --host with the waydroid-nvidia payload",
+                hint="build it with scripts/prepare-host.py --out DIR",
+            )
+        version = (host / "VERSION").read_text(encoding="utf-8").strip()
+        if version != meta.get("wdn_version"):
+            raise BuildError(
+                f"{host}: VERSION {version!r}, set.toml says {meta.get('wdn_version')!r}"
+            )
+        shutil.copytree(host, bundle / "host", ignore=IGNORE, symlinks=True)
     if write_marker:
         (payload / "patches.json").write_text(
             json.dumps(marker, indent=2) + "\n", encoding="utf-8"
         )
-    bundle_sha = write_sums(bundle, payload)
+    bundle_sha = write_sums(bundle)
     write_manifest(bundle, meta, family, bundle_sha)
     manifest = tomllib.loads((bundle / "runtime.toml").read_text(encoding="utf-8"))
     verify_bundle(bundle, manifest)
-    if expected and bundle_sha != expected:
+    wanted = expected.get(family) if isinstance(expected, dict) else expected
+    if wanted and bundle_sha != wanted:
         raise BuildError(
-            f"{bundle}: bundle_sha256 {bundle_sha}, expected {expected}",
+            f"{bundle}: bundle_sha256 {bundle_sha}, expected {wanted}",
             hint="the marker or payload differs from the recorded bundle",
         )
     archive = out / f"{bundle_id}.tar.gz"
@@ -387,6 +407,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--tree", required=True, help="applied Waydroid tree")
     parser.add_argument("--set", help="patch-set directory; generates patches.json")
+    parser.add_argument("--host", help="waydroid-nvidia payload for the nvidia bundle")
     parser.add_argument("--installed-at", help="marker timestamp; defaults to bundle.toml")
     parser.add_argument("--out", default="dist", help="output directory (default: dist)")
     return parser.parse_args(argv)
@@ -397,6 +418,7 @@ def main(argv: list[str]) -> int:
     tree = Path(args.tree).resolve()
     out = Path(args.out).resolve()
     set_dir = Path(args.set).resolve() if args.set else None
+    host = Path(args.host).resolve() if args.host else None
 
     try:
         bundle_meta = load_bundle_meta(set_dir) if set_dir else {}
@@ -444,7 +466,7 @@ def main(argv: list[str]) -> int:
         entries = []
         for family in ("mesa", "nvidia"):
             entry = build_family(
-                tree, out, meta, family, marker, expected, set_dir is not None
+                tree, out, meta, family, marker, expected, set_dir is not None, host
             )
             entries.append(entry)
             print(

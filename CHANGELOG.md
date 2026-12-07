@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add `blackdroid-patches-0.1.2` and the 0.1.2 bundles. The nvidia bundle carries the
+  waydroid-nvidia 0.2.0 host payload in `host/` (tools, guest files, vendor image), so
+  blackdroid needs no `waydroid` or `waydroid-nvidia` host package. The new
+  `private-vendor-state` patch reads the gated vendor-image record from the private root.
+  Tree `b0b8c32f6260061c073818cd42ee023b4559b1d4`; the payload is assembled by
+  `scripts/prepare-host.py` from hash-pinned waydroid-nvidia assets.
+- `build-bundle.py` takes `--host` for an nvidia set that declares `wdn_version`, checks
+  `host/VERSION`, and covers `host/` in the bundle `SHA256SUMS`. Legacy nvidia sets without
+  a payload are still reproducible.
+
 - Mesa bundles no longer inherit `nvidia_*` keys from the base cfg or write NVIDIA
   defaults: the runtime reads its own `runtime.toml` family and leaves Mesa instances
   on the stock renderer. The fix is in `blackdroid-patches-0.1.1`; 0.1.0 stays immutable.

@@ -1,0 +1,68 @@
+From 38e60d1c9fbcbbaee541c44cc7aeb74cb4420ca5 Mon Sep 17 00:00:00 2001
+From: bdh <bdh@localhost>
+Date: Mon, 9 Nov 2026 20:40:26 +0500
+Subject: [PATCH 29/31] feat(lxc): add a soft memory cap
+
+waydroid.cfg [waydroid] memory_high (MiB) becomes memory.high (v1:
+memory.soft_limit_in_bytes). Unlike memory_limit/memory.max it does not kill
+the guest at the cap: the kernel reclaims and throttles above it, so a guest
+can use idle host RAM and still yield under pressure. That is the budget a
+farm wants for guests that balloon at boot and idle later.
+
+An absent key leaves the soft cap unset; a non-positive or non-integer value
+refuses the config instead of silently dropping it.
+
+Feature: memory-high
+---
+ tools/helpers/lxc.py | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index be1dabc..7486f8c 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -390,9 +390,11 @@ def _cgroup_v2():
+ def _cgroup_limits(args):
+     """Per-instance cgroup limits from waydroid.cfg [waydroid].
+ 
+-    memory_limit is MiB, cpu_limit is cores, pids_limit is a process/thread cap and io_limit is
+-    a MiB/s cap on the block device backing this instance's work dir; an absent or empty key
+-    leaves that resource unlimited. The io cap targets the disk that owns the request queue,
++    memory_limit is MiB, memory_high is a soft MiB cap, cpu_limit is cores, pids_limit is a
++    process/thread cap and io_limit is a MiB/s cap on the block device backing this instance's
++    work dir; an absent or empty key leaves that resource unlimited. memory.high reclaims and
++    throttles above the cap without killing the guest, so it fits a guest that balloons at boot
++    and idles later; memory.max remains the hard cap. The io cap targets the disk that owns the request queue,
+     because io.max rejects a partition with ENODEV. LXC 7 here uses cgroup v2; the v1 keys
+     remain for older hosts. A value that is not a positive integer refuses the config instead
+     of silently dropping the cap. The io cap needs a block-backed work dir; on tmpfs or
+@@ -414,16 +416,19 @@ def _cgroup_limits(args):
+         return value
+ 
+     memory = number("memory_limit")
++    high = number("memory_high")
+     cpus = number("cpu_limit")
+     pids = number("pids_limit")
+     io = number("io_limit")
+-    if not any((memory, cpus, pids, io)):
++    if not any((memory, high, cpus, pids, io)):
+         return []
+     v2 = _cgroup_v2()
+     lines = []
+     if v2:
+         if memory:
+             lines.append("lxc.cgroup2.memory.max = {}".format(memory * 1024 * 1024))
++        if high:
++            lines.append("lxc.cgroup2.memory.high = {}".format(high * 1024 * 1024))
+         if cpus:
+             lines.append("lxc.cgroup2.cpu.max = {} 100000".format(cpus * 100000))
+         if pids:
+@@ -431,6 +436,8 @@ def _cgroup_limits(args):
+     else:
+         if memory:
+             lines.append("lxc.cgroup.memory.limit_in_bytes = {}".format(memory * 1024 * 1024))
++        if high:
++            lines.append("lxc.cgroup.memory.soft_limit_in_bytes = {}".format(high * 1024 * 1024))
+         if cpus:
+             lines.append("lxc.cgroup.cpu.cfs_period_us = 100000")
+             lines.append("lxc.cgroup.cpu.cfs_quota_us = {}".format(cpus * 100000))

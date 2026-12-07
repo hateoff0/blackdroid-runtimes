@@ -18,6 +18,15 @@ jobs:
           # reproducible archive timestamp.
           fetch-depth: 0
 
+      - name: Cache the pinned waydroid-nvidia assets
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/wdn
+          key: wdn-0.2.0-${{ hashFiles('scripts/prepare-host.py') }}
+
+      - name: Assemble the waydroid-nvidia host payload
+        run: ./scripts/prepare-host.py --out "$RUNNER_TEMP/wdn-host" --cache "$RUNNER_TEMP/wdn"
+
       - name: Verify every published patch set
         run: |
           set -eu
@@ -38,13 +47,19 @@ jobs:
             tar -xzf "$RUNNER_TEMP/dist/blackdroid-patches-$version.tar.gz" \
                 -C "$RUNNER_TEMP/unpacked"
             "$RUNNER_TEMP/unpacked/blackdroid-patches-$version/rebuild.sh"
+            host=
+            if grep -q '^wdn_version' "$dir/set.toml"; then
+                host="--host $RUNNER_TEMP/wdn-host"
+            fi
             ./scripts/build-bundle.py \
                 --tree "$RUNNER_TEMP/tree-$version" \
                 --set "$dir" \
+                $host \
                 --out "$RUNNER_TEMP/release-$version"
             ./scripts/build-bundle.py \
                 --tree "$RUNNER_TEMP/tree-$version" \
                 --set "$dir" \
+                $host \
                 --out "$RUNNER_TEMP/release-$version-again" >/dev/null
             for family in mesa nvidia; do
                 cmp "$RUNNER_TEMP/release-$version/blackdroid-$family-$version.tar.gz" \

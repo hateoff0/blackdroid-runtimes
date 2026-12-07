@@ -1,0 +1,36 @@
+From 0ac3bb8f560a97a2a33c335a54e67eb74595b3ca Mon Sep 17 00:00:00 2001
+From: blackdroid <rebuild@blackdroid.invalid>
+Date: Mon, 7 Dec 2026 14:21:29 +0500
+Subject: [PATCH] fix(nvidia): read the gated vendor state from the private
+ root
+
+The runtime kept waydroid-nvidia's host-wide install record and package bundle path, so a private WAYDROID_ROOT booted a vendor image whose record it could never see. Derive both from the root (with the explicit environment override the daemon uses) and skip the package-bundle check when no host package is installed.
+---
+ tools/helpers/nvidia_native.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/tools/helpers/nvidia_native.py b/tools/helpers/nvidia_native.py
+index 784f517..6cdcfd7 100755
+--- a/tools/helpers/nvidia_native.py
++++ b/tools/helpers/nvidia_native.py
+@@ -1577,7 +1577,7 @@ VERSION_PROP = "ro.vendor.nvidia_prolapse.version"
+ BUILD_RECORD_PROP = "ro.vendor.nvidia_prolapse.build_record"
+ # What the setup (packaging/native/vendor_image.py) leaves for the generator: the install record (written
+ # only after the image passed the gate on this GPU and kernel module) and this GPU's Codec2 listing.
+-VENDOR_IMAGE_STATE = "/var/lib/waydroid-nvidia/vendor-image"
++VENDOR_IMAGE_STATE = os.environ.get("WAYDROID_VENDOR_STATE") or _ROOT + "/nvidia/vendor-image"
+ VENDOR_IMAGE_RECORD = "install.json"
+ VENDOR_IMAGE_RECORD_FORMAT = 2
+ VENDOR_IMAGE_XML = "media_codecs_c2.xml"
+@@ -1608,7 +1608,7 @@ def no_nvdec_rc(image_rc):
+         "    oneshot\n"
+ IMAGES_PATH = _ROOT + "/images"
+ # The installed package's release bundle: when present, the image must carry exactly it.
+-PACKAGED_BUNDLE_RECORD = "/usr/lib/waydroid-nvidia/native/release/BUILD-RECORD.json"
++PACKAGED_BUNDLE_RECORD = os.environ.get("WAYDROID_WDN_PACKAGED_RECORD") or ""
+ RESTORE_OFFICIAL = "sudo waydroid-nvidia-setup --restore-official-vendor"
+ 
+ 
+-- 
+2.56.1
+

@@ -1,0 +1,3 @@
+schema_version = 1
+installed_at = "2026-12-07T09:50:00Z"
+bundle_sha256 = { mesa = "81416e3a6522d0772f6359475534d2c28d3bd8a238bafa49ba5ee843251c8c27", nvidia = "d95967a40f619e10b713c155e3c84bc829b6d4b0fb96ef813e1902eb3cc74b7a" }
