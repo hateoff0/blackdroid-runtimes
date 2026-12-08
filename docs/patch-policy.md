@@ -95,7 +95,7 @@ set and a new bundle release. A PR never edits an already published set in place
 6. Download the bundle assets and `runtimes.toml` into one directory, verify the catalog's
    `archive_sha256`/`bundle_sha256` and build the release sums:
    `./scripts/release-sums.sh <dir>`.
-7. Tag `runtime-<version>`, upload every asset including `SHA256SUMS`, and verify a clean
+7. Tag `v<version>`, upload every asset including `SHA256SUMS`, and verify a clean
    download with `sha256sum -c SHA256SUMS`.
 8. Replace the catalog only when its bundle hashes are unchanged or the new bundle IDs are
    intentional. The source assets do not change the catalog.

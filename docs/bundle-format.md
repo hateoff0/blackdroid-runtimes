@@ -205,5 +205,5 @@ extraction. The catalog is not signed; transport is HTTPS and integrity is SHA-2
 3. build the source assets with `scripts/build-source.sh <version>`;
 4. put the archives, catalog and source assets in one directory and run
    `scripts/release-sums.sh <dir>`;
-5. tag `runtime-<version>`, upload every asset including `SHA256SUMS`;
+5. tag `v<version>`, upload every asset including `SHA256SUMS`;
 6. verify a clean download with `sha256sum -c SHA256SUMS`.

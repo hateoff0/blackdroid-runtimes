@@ -27,8 +27,8 @@ bdroid runtime list --base-url https://github.com/hateoff0/blackdroid-runtimes/r
 
 ## Release assets
 
-Tags use `runtime-<version>`; package releases in the main repository use `v<version>`, so the
-two never collide. Every release has these assets:
+Both repositories tag releases as `v<version>`; the repository name separates runtime bundles
+from package releases. Every release has these assets:
 
 | Asset | Contains |
 |---|---|
@@ -121,7 +121,7 @@ sources. Archives contain no user data.
 ## Versioning
 
 A published patch set and its bundles are immutable. A new Waydroid or waydroid-nvidia base, a
-new tree, or a materially different patch presentation gets a new `runtime-<version>` release
+new tree, or a materially different patch presentation gets a new `v<version>` release
 and a new set directory. Fixes fold into the patch they correct during curation; published
 sets are not edited in place.
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Release tags now use `v<version>` in both repositories; the published `runtime-0.1.0` tag
+  is renamed to `v0.1.0`. Versions `0.1.1` and `0.1.2` were never published, so `0.1.3`
+  follows `0.1.0` and supersedes both.
 - Add `blackdroid-patches-0.1.3` and the 0.1.3 bundles. Patch 0013 now writes one shortcut
   per instance, `waydroid-<name>.<pkg>.desktop`, with `bdroid app launch <name> <pkg>` in
   `Exec` (and `bdroid app intent` for intents), removes only this instance's entries, and
