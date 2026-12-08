@@ -31,5 +31,5 @@ f490984d149fbb872f43667091b3dc833c8974d0f0bcaab2d1c214971942b54d  0026-feat-data
 4e33df2befb2df2a30dfce4b016fde68241e09711fde1f79ad879e539f47cf9e  0030-feat-display-add-a-per-instance-refresh-rate.patch
 f3007793f4896f77e06b8debec9afc7e5b20547b9d0ab94c90c51d3ce7e3a2bc  0031-feat-identity-name-each-guest-after-its-instance.patch
 9e533305ed69e80dc1b9a204897263dab6a4ac16f8e4bcc847e188189ba3b7ae  0032-fix-nvidia-read-the-gated-vendor-state-from-the-pri.patch
-957f139957e8aa2b673610e465407a121156659012e884230dbca5da240115c9  blackdroid-patches-0.1.2.patch
-b22f09b90a85d88db53f83ae7fde5107963900d568af946d8d237ee80fa4e1d5  set.toml
+2bb293f7bdcbe87ea2533624bddd793d2c9863d2b0b768c463f967285ca52ff3  blackdroid-patches-0.1.2.patch
+f62800e02110e6dba780d204bfb32049109cc4bffe28ad8435200b5542cfccac  set.toml
