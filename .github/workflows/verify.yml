@@ -47,6 +47,13 @@ jobs:
             tar -xzf "$RUNNER_TEMP/dist/blackdroid-patches-$version.tar.gz" \
                 -C "$RUNNER_TEMP/unpacked"
             "$RUNNER_TEMP/unpacked/blackdroid-patches-$version/rebuild.sh"
+            wdn=$(sed -n 's/^wdn_version = "\([^"]*\)"/\1/p' "$dir/set.toml")
+            payload=$(sed -n 's/^VERSION = "\([^"]*\)"/\1/p' scripts/prepare-host.py)
+            if [ -n "$wdn" ] && [ "$wdn" != "$payload" ]; then
+                echo "skip bundles: set needs waydroid-nvidia $wdn, CI builds $payload"
+                echo "::endgroup::"
+                continue
+            fi
             host=
             if grep -q '^wdn_version' "$dir/set.toml"; then
                 host="--host $RUNNER_TEMP/wdn-host"
