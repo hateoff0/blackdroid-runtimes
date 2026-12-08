@@ -338,6 +338,7 @@ def install_tree(source: Path, destination: Path) -> None:
 
 
 def build(arguments: argparse.Namespace) -> None:
+    Path(arguments.cache).mkdir(parents=True, exist_ok=True)
     assets = download(Path(arguments.assets))
     out = Path(arguments.out)
     if out.exists():
